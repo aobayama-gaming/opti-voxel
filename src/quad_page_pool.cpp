@@ -7,6 +7,7 @@
 #include "ov/on_error.hpp"
 
 #include <cstring>
+#include <iterator>
 
 using namespace ov::gpu;
 
@@ -168,42 +169,38 @@ void QuadPagePool::rt_copy_rows(int p_src_page, int p_dst_page, uint32_t p_src_r
     device->copy_texture(rt_pages[p_src_page].texture, rt_pages[p_dst_page].texture, 0, p_src_row, 0, p_dst_row, TEX_WIDTH, p_rows);
 }
 
-void QuadPagePool::rt_set_hidden(const std::vector<int64_t> &p_writes) {
+void QuadPagePool::rt_set_header(const std::vector<HeaderWrite> &p_writes) {
     const uint32_t rows = get_page_rows();
-    constexpr uint32_t ROW_CHANNELS = 2 * PageFormat::TEXEL_CHANNELS; // texels 1 and 2
-    rt_hidden_texels.resize(size_t(rows) * ROW_CHANNELS);
+    constexpr size_t ROW_CHANNELS = std::size(HeaderWrite().texels);
+    rt_header_texels.resize(size_t(rows) * ROW_CHANNELS);
     // Rounds of chunks whose rows fit a staging texture: fill it, then copy each chunk's run out. Each round of the
     // call has its own texture: the uploads of one frame all land before its copies run, so a texture updated twice
     // in a frame would hand every copy its last contents.
-    const int64_t n = int64_t(p_writes.size());
+    const size_t n = p_writes.size();
     size_t round = 0;
-    for (int64_t begin = 0; begin < n; round++) {
-        if (round == rt_hidden_staging.size()) {
-            rt_hidden_staging.push_back(device->create_texture(TEX_FORMAT, 2, rows, TEXTURE_COPY_SRC | TEXTURE_UPDATE));
+    for (size_t begin = 0; begin < n; round++) {
+        if (round == rt_header_staging.size()) {
+            rt_header_staging.push_back(device->create_texture(TEX_FORMAT, PageFormat::HEADER_WRITE_TEXELS, rows, TEXTURE_COPY_SRC | TEXTURE_UPDATE));
         }
-        const Texture staging = rt_hidden_staging[round];
-        uint16_t *texels = rt_hidden_texels.data();
+        const Texture staging = rt_header_staging[round];
+        uint16_t *texels = rt_header_texels.data();
         uint32_t used = 0;
-        int64_t end = begin;
-        for (; end + HIDDEN_WRITE_WORDS <= n && used + uint32_t(p_writes[end + 2]) <= rows; end += HIDDEN_WRITE_WORDS) {
-            const uint64_t header = uint64_t(p_writes[end + 4]);
-            uint16_t row_texels[ROW_CHANNELS];
-            PageFormat::encode_coverage(row_texels, int32_t(uint32_t(header)), uint32_t(header >> 32), uint64_t(p_writes[end + 3]));
-            for (uint32_t r = 0; r < uint32_t(p_writes[end + 2]); r++, used++) {
-                std::memcpy(texels + used * ROW_CHANNELS, row_texels, sizeof(row_texels));
+        size_t end = begin;
+        for (; end < n && used + p_writes[end].rows <= rows; end++) {
+            for (uint32_t r = 0; r < p_writes[end].rows; r++, used++) {
+                std::memcpy(texels + used * ROW_CHANNELS, p_writes[end].texels, sizeof(HeaderWrite().texels));
             }
         }
         OV_ERR_FAIL_COND_MSG(end == begin, "QuadPagePool: a chunk with more rows than a page.");
-        device->update_texture(staging, texels, rt_hidden_texels.size() * sizeof(uint16_t));
+        device->update_texture(staging, texels, rt_header_texels.size() * sizeof(uint16_t));
         uint32_t at = 0;
-        for (int64_t i = begin; i < end; i += HIDDEN_WRITE_WORDS) {
-            const uint32_t first_row = uint32_t(p_writes[i + 1]);
-            const uint32_t count = uint32_t(p_writes[i + 2]);
-            const PageRD page_rd = rt_get_page_rd(int(p_writes[i]));
-            if (page_rd.texture.is_valid() && first_row + count <= rows) {
-                device->copy_texture(staging, page_rd.texture, 0, at, PageFormat::COVERAGE_TEXEL - 1, first_row, 2, count);
+        for (size_t i = begin; i < end; i++) {
+            const HeaderWrite &w = p_writes[i];
+            const PageRD page_rd = rt_get_page_rd(w.page);
+            if (page_rd.texture.is_valid() && w.first_row + w.rows <= rows) {
+                device->copy_texture(staging, page_rd.texture, 0, at, PageFormat::HEADER_WRITE_FIRST, w.first_row, PageFormat::HEADER_WRITE_TEXELS, w.rows);
             }
-            at += count;
+            at += w.rows;
         }
         begin = end;
     }
@@ -249,7 +246,7 @@ void QuadPagePool::_rt_destroy() {
     if (rt_zero_texture.is_valid()) {
         device->free(rt_zero_texture);
     }
-    for (const Texture staging : rt_hidden_staging) {
+    for (const Texture staging : rt_header_staging) {
         device->free(staging);
     }
     delete this;

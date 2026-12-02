@@ -77,6 +77,7 @@ extends Node3D
 ##                                had it (default -1: where LOD 2 starts, 0 = off)
 ##   --lod_far_limit=0            scan past the camera's far plane too (VoxelTerrain.lod_far_limit, default 1)
 ##   --skirt=F                    skirt depth in voxels of each chunk's LOD (default 1.0, 0 = off)
+##   --lod_fade=S                 LOD cross-fade: seconds a chunk and what it replaces blend (dithered), 0 = off
 ##   --origin=X,Y,Z               integer world origin in LOD0 voxels (int64, snapped to the root chunk)
 ##   --compact=0|1                page compaction (default 1)
 ##   --compact_extent=F           max width of a re-packed page, in its smallest chunks (default 8)

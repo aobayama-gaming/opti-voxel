@@ -51,6 +51,9 @@ public:
         float lod_view_memory_m = -1.0f; // < 0: auto (ChunkDiscoverer::set_view_memory)
         int lod_view_max = -1; // the coarsest LOD the view loads (< 0: the engine's top): its reach
         int lod_view_min = 0; // the finest LOD the view loads (ScanView::min_lod), read every frame
+        // LOD fade: a chunk and what it replaces cross-fade (a dithered blend) over this many seconds instead of swapping in
+        // one frame (VoxelState::fade_ms, docs/discovery-lod.md). 0: off.
+        float lod_fade_s = 0.0f;
         GPUDirectMesher::Settings direct;
         int debug_view = 0;
         bool specialize_shaders = true; // SDFCascade::specialize
@@ -309,7 +312,7 @@ private:
         TimingStat mesher_collect; // get_results
         TimingStat destroy_chunks; // VoxelState::destroy_marked
         TimingStat compact; // GPUDirectMesher::compact
-        TimingStat coverage; // VoxelState::push_coverage
+        TimingStat coverage; // VoxelState::update_fade + push_coverage
 
         // The sections by name, for the reports.
         std::vector<std::pair<const char *, const TimingStat *>> sections() const {

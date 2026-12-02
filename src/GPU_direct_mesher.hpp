@@ -114,7 +114,7 @@ public:
     void compact(VoxelState &r_state);
 
     void release_chunk(const ChunkOutput &p_chunk) override;
-    void set_hidden(const ChunkOutput &p_chunk, uint64_t p_mask) override;
+    void set_header(const ChunkOutput &p_chunk, uint64_t p_hidden, const PageFormat::FadeHeader &p_fade) override;
     // The render origin moved (World::rebase): the page shader's decode and every page's culling bounds follow it. The
     // pages' rows are chunk-local under absolute ids: nothing is re-meshed or re-uploaded.
     void set_render_origin(const ChunkId &p_origin);
@@ -199,9 +199,8 @@ private:
     // Kills collected during the frame, flushed to the device's thread once.
     std::vector<int> pending_kill_pages;
     std::vector<int64_t> pending_kill_ranges; // offset, count pairs (quads)
-    // Hidden sub-cubes set since the last _flush_hidden: page, first row, rows, mask, z low word | palette << 32
-    // (QuadPagePool::rt_set_hidden).
-    std::vector<int64_t> pending_hidden;
+    // Header writes (hidden sub-cubes and LOD fade) since the last _flush_headers (QuadPagePool::rt_set_header).
+    std::vector<QuadPagePool::HeaderWrite> pending_headers;
 
     std::mutex mutex; // guards `completed`, `audit_completed`, `measured_batches` and the device-thread timing stats
     std::vector<CompletedBatch> completed;
@@ -292,7 +291,7 @@ private:
     // p_flow: the trace's hand-off id (rt_posts when it was posted).
     void _rt_kill(const std::vector<int> &p_pages, const std::vector<int64_t> &p_ranges, uint64_t p_flow);
     void _rt_compact(const std::vector<int> &p_copies, const std::vector<int> &p_group_counts, uint64_t p_flow);
-    void _rt_set_hidden(const std::vector<int64_t> &p_writes, uint64_t p_flow);
+    void _rt_set_header(const std::vector<QuadPagePool::HeaderWrite> &p_writes, uint64_t p_flow);
     void _rt_read_timestamps();
     void _rt_destroy();
     // Async readback callbacks are not skipped when their object is freed (docs/gotchas.md): _rt_destroy
@@ -321,7 +320,7 @@ private:
             const ov::HashMap<ChunkId, uint64_t, Vector3i64Hasher> &p_bounds);
     bool _dispatch_audit_batch();
     void _flush_kills();
-    void _flush_hidden();
+    void _flush_headers();
     bool _compact_pages(const std::vector<int> &p_pages, VoxelState &r_state);
     void _update_dirty_bounds();
     RenderBox _chunk_aabb(const ChunkId &p_chunk) const;
@@ -343,7 +342,7 @@ private:
         uint64_t missing_neighbor = 0;
         uint64_t nan_vertices = 0;
         uint64_t kills = 0;
-        uint64_t hidden_rows = 0; // rows whose coverage texel was rewritten (set_hidden)
+        uint64_t hidden_rows = 0; // rows whose header (coverage, fade) was rewritten (set_header)
         uint64_t pages_returned_unused = 0;
         uint64_t compact_rounds = 0;
         uint64_t compact_skipped = 0; // windows with nothing to gain (pages marked settled)

@@ -100,7 +100,40 @@ Which chunks are scanned, loaded and dropped. Run `tools/discovery_audit.sh` aft
   recompute); `hidden_mask` = the sub-cubes at 0. `push_coverage` (after compaction) hands the changed masks to the
   chunks' `ChunkReleaser` owner; the direct mesher writes them, at its next `process_queue`, into header texel 2 of
   the chunk's rows and flags them in texel 1's palette word (`PageFormat::COVERAGE_FLAG`: unflagged rows skip the
-  fetch; `QuadPagePool::rt_set_hidden`: a staging texture + `texture_copy`, since `texture_update` writes whole
+  fetch; `QuadPagePool::rt_set_header`: a staging texture + `texture_copy`, since `texture_update` writes whole
   layers), so kills, fresh pages and the emit pass clear it and compaction carries it. The page shader collapses a quad
   whose 4 corners all lie in hidden sub-cubes (overlap at the cut, never a gap). View 13 draws the hidden quads
   magenta and the stalled chunks' still drawn ones orange. `destroy.coverage_*` in the stats.
+- LOD fade (`World::Settings::lod_fade_s`, `VoxelTerrain.lod_fade_s`, `--lod_fade=S`; 0 = off, the swaps above in one
+  frame): a chunk and what it replaces cross-fade over S seconds with a dithered blend instead of popping. The state of
+  the art for discrete LODs of opaque geometry (Unity's LOD cross-fade, Unreal's dithered LOD transition, Godot's
+  visibility-range fade, godot_voxel's `lod_fade_duration`): both sides drawn during the fade, a fixed screen-space
+  threshold (4x4 Bayer on the pixel, time-invariant, so FSR 2 resolves it) and complementary tests, the side fading in
+  keeps `h < f`, the side fading out `h >= f`, so every pixel is drawn by exactly one of them. Geomorphing doesn't fit
+  surface nets (no vertex correspondence between LODs).
+  - The fade unit is a parent octant, so both sides of a fade share one start. Split: a replacement lands pending (the
+    emit pass writes `FADE_PENDING`; not drawn), waiting in `fade_pending_below` of the stalled chunk it replaces until
+    every sub-cube of its octant is covered (no `Stall::waiting` bit there); then one stamp fades the octant's pending
+    replacements in and the stalled chunk's octant out. Merge: a landed chunk without a loaded ancestor fades in at the
+    next `update_fade`, its loaded descendants (all leaving, at any depth) fade out with the same stamp (one pass over
+    `leaving` per frame with landings: ~1 ms on the forest fly). A stalled chunk's octant fades out only over
+    replacements that landed in it: one whose dirty chunks left the scan (a coarser chunk is coming) stays drawn. A split undone (a stalled
+    chunk back in the scan) draws it whole again, its drawn descendants fade out. A chunk landing over nothing fades in.
+  - A chunk fading out is held from destroy until its fade ends (`ChunkFade::fading_out`, `_fade_held` in
+    `update_destroy` and the oracle alike), and so is one with pending replacements under it. Coverage with the fade on hides only the octants that faded out
+    (`ChunkFade::expired`): a pending replacement leaves its octant drawn by the parent.
+  - `VoxelState::update_fade(now)` runs once a frame after the destruction (World's fade clock, ms since start): the
+    fades that ended (headers back to drawn, octants hidden, holds released: then `update_destroy` is due), then the new
+    stamps. The headers go out with the coverage (`ChunkReleaser::set_header`, header texels 3..5,
+    `PageFormat::FadeHeader`): the fade-in start (32 bits), the flags, the octants fading out and their starts (16 bits:
+    every fade ends within a frame of its end, long before the wrap); `FADE_FLAG` in texel 1 marks the rows whose fade
+    isn't drawn-whole, so the others cost the shader no fetch.
+  - The page shader (both adapters, `PageFormat::glsl_fade()`: `page_quad_fade` / `page_fade_keep`, over the adapter's
+    `page_texel`): per quad, the chunk's fade-in and the least faded octant of its 4 corners (a quad across two octants
+    stays until both are gone; the octant is the coverage sub-cube's); a quad pending or faded out collapses in the
+    vertex stage, a fading one discards its fragments by the dither, last. Godot compiles the discard only while the fade
+    is on (a shader that can discard loses early depth). Godot's shadow
+    pass runs the same fragment test; Dawn's has no fragment stage, so its fading quads switch at half the fade. View 14
+    draws the chunks fading in cyan and the octants fading out magenta. `destroy.fades_started`, `destroy.fade_holds`,
+    `destroy.fading` in the stats. The randomized destroy test runs with the fade too and checks every fade ends once
+    the camera stops.

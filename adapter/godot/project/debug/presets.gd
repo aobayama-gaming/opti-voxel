@@ -51,7 +51,8 @@ static func clip_planes(p_camera: Camera3D, p_terrain: Node, p_base_near: float)
 # The command line's VoxelTerrain flags (docs/testing.md), one parser for bench.gd and player.gd: flag -> property.
 const FLOAT_FLAGS := {"lod_error": "lod_pixel_error", "lod_error_back": "lod_pixel_error_back",
 	"lod_view_margin": "lod_view_margin_deg", "lod_view_memory": "lod_view_memory_m", "mesher_budget": "direct_gpu_budget_ms",
-	"skirt": "skirt_depth", "compact_extent": "direct_compact_max_extent", "rebase_m": "rebase_distance_m"}
+	"skirt": "skirt_depth", "compact_extent": "direct_compact_max_extent", "rebase_m": "rebase_distance_m",
+	"lod_fade": "lod_fade_s"}
 const INT_FLAGS := {"view": "debug_view", "batch": "direct_batch_size", "pages": "direct_pages_per_batch",
 	"cap": "direct_page_capacity", "batches_per_frame": "direct_batches_per_frame", "max_in_flight": "direct_max_in_flight"}
 # 0 off, anything else on.

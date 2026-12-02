@@ -67,6 +67,9 @@ str World::Settings::validate() const {
     if (!(rebase_distance_m >= 0.0f)) {
         return "rebase_distance_m must be >= 0.";
     }
+    if (!(lod_fade_s >= 0.0f && lod_fade_s <= 10.0f)) {
+        return "lod_fade_s must be in [0, 10].";
+    }
     // The remembered view axis lags the camera's by up to RESCAN_TURN_DEG: a smaller margin would leave the frustum's
     // edge outside the cone.
     if (!(lod_view_margin_deg >= ChunkDiscoverer::RESCAN_TURN_DEG && lod_view_margin_deg <= 180.0f)) {
@@ -175,6 +178,7 @@ bool World::start(const Projection &p_projection, const Hosts &p_hosts, const Fl
 
     state.set_max_lod(lod_numbers);
     state.verify = config.destroy_verify;
+    state.fade_ms = uint32_t(std::lround(double(config.lod_fade_s) * 1000.0));
 
     OV_TRACE("world", "start_discoverer");
     chunk_discoverer = new ChunkDiscoverer();
@@ -408,10 +412,14 @@ void World::frame(const Float3 *p_camera_pos, const Float3 *p_camera_forward, do
         }
     }
 
-    // The stalled chunks hide the sub-cubes their replacements cover. After compaction: the rows are current.
+    // The fades that start and end, then the stalled chunks hide the sub-cubes their replacements cover. After
+    // compaction: the rows are current.
     {
         Section section(process_stats.coverage, "coverage");
+        const uint32_t fade_now = uint32_t((now_usec() - start_usec) / 1000);
+        destroy_dirty = state.update_fade(fade_now) || destroy_dirty;
         state.push_coverage();
+        hosts.pages->set_fade(fade_now, state.fade_ms);
     }
 
     if (auditor && auditor->step()) {
@@ -812,6 +820,9 @@ ov::Value World::debug_stats() {
     destroy["coverage_written_max"] = vs.coverage_written_max;
     // Frames a stalled parent stays drawn over its children (first stalled sub-cube to the last cleared), cumulative.
     destroy["handoff_frames"] = to_value(vs.handoff_frames);
+    destroy["fades_started"] = vs.fades_started;
+    destroy["fade_holds"] = vs.fade_holds;
+    destroy["fading"] = int64_t(state.fades.size());
     d["destroy"] = destroy;
 
     if (weather) {

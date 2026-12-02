@@ -170,6 +170,9 @@ public:
     // get_lod_at_distance(its distance).
     void set_lod_view_min(int p_lod);
     int get_lod_view_min() const;
+    // LOD fade (World::Settings::lod_fade_s): seconds a chunk and what it replaces cross-fade, 0 off. Read at start.
+    void set_lod_fade_s(float p_seconds);
+    float get_lod_fade_s() const;
     int get_lod_at_distance(double p_metres) const;
     void clear_lod_centre();
     // Scan nothing farther from the camera than its far plane (Camera3D.far, read every frame): it is never drawn.

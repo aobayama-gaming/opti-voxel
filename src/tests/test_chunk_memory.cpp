@@ -153,6 +153,211 @@ TEST_CASE("VoxelState: children stay until their parent is loaded (merge)") {
     }
 }
 
+namespace {
+
+bool pending(const VoxelState &p_state, const ChunkId &p_id) {
+    const ChunkFade *fade = p_state.fades.getptr(p_id);
+    return fade && fade->pending();
+}
+
+bool fading_in_from(const VoxelState &p_state, const ChunkId &p_id, uint32_t p_ms) {
+    const PageFormat::FadeHeader h = p_state.fade_header(p_id);
+    return h.flags == PageFormat::FADE_IN && h.in_ms == p_ms;
+}
+
+} // namespace
+
+TEST_CASE("LOD fade: a split's replacements wait for their whole octant, then cross-fade with it") {
+    VoxelState state = make_state();
+    state.fade_ms = 100;
+    const ChunkId parent(4, 4, 4); // LOD 2
+    load(state, { parent });
+    CHECK(state.update_fade(0) == false);
+    CHECK(fading_in_from(state, parent, 0)); // landed over nothing: fades in
+    CHECK(state.update_fade(100) == false);
+    CHECK(state.fade_header(parent) == PageFormat::FadeHeader());
+    CHECK(state.fades.is_empty());
+
+    // Octant 0 split twice: 8 LOD-0 chunks, the 7 other octants one LOD-1 chunk each.
+    const std::vector<ChunkId> children = children_of(parent);
+    const std::vector<ChunkId> grandchildren = children_of(children[0]);
+    std::vector<ChunkId> scanned(children.begin() + 1, children.end());
+    scanned.insert(scanned.end(), grandchildren.begin(), grandchildren.end());
+    scan(state, scanned);
+    update(state);
+
+    load(state, std::vector<ChunkId>(grandchildren.begin(), grandchildren.end() - 1));
+    state.update_fade(200);
+    for (size_t i = 0; i + 1 < grandchildren.size(); i++) {
+        CHECK(pending(state, grandchildren[i])); // octant 0 still waits on one of them
+    }
+    CHECK(state.fade_header(parent).out_mask == 0);
+    CHECK(state.hidden_mask(parent) == 0); // drawn whole over its pending replacements
+
+    load(state, std::vector<ChunkId>(children.begin() + 1, children.end()));
+    state.update_fade(210);
+    for (size_t i = 1; i < children.size(); i++) {
+        CHECK(fading_in_from(state, children[i], 210));
+    }
+    PageFormat::FadeHeader h = state.fade_header(parent);
+    CHECK(h.out_mask == 0xFEu); // the same stamp: the complementary dither
+    CHECK(h.out_ms[1] == 210);
+    CHECK(h.out_ms[7] == 210);
+    CHECK(state.hidden_mask(parent) == 0); // fading, not hidden yet
+    CHECK(pending(state, grandchildren[0]));
+
+    load(state, { grandchildren.back() });
+    state.update_fade(250);
+    for (const ChunkId &g : grandchildren) {
+        CHECK(fading_in_from(state, g, 250));
+    }
+    h = state.fade_header(parent);
+    CHECK(h.out_mask == 0xFFu);
+    CHECK(h.out_ms[0] == 250);
+    // Covered, no longer stalled, but kept while it fades out.
+    CHECK(state.stalled.is_empty());
+    update(state);
+    CHECK_FALSE(state.to_destroy_chunk.has(parent));
+
+    CHECK(state.update_fade(309) == false);
+    CHECK(state.hidden_mask(parent) == 0);
+    CHECK(state.update_fade(310) == false); // octants 1..7 faded out: hidden; still held for octant 0
+    CHECK(state.hidden_mask(parent) == Subcube::octants_bits(0xFEu));
+    CHECK(state.fade_header(parent).out_mask == 1u);
+    CHECK(state.fade_header(children[1]) == PageFormat::FadeHeader());
+    update(state);
+    CHECK_FALSE(state.to_destroy_chunk.has(parent));
+    CHECK(state.update_fade(350) == true); // the hold ends
+    CHECK(state.hidden_mask(parent) == ~uint64_t(0));
+    update(state);
+    CHECK(state.to_destroy_chunk.has(parent));
+    CHECK(state.to_destroy_chunk.size() == 1);
+}
+
+// A split whose replacements never land (a coarser chunk is scanned instead): nothing fades out of the parent, it stays
+// drawn until the coarser chunk replaces it.
+TEST_CASE("LOD fade: a split abandoned before any replacement landed keeps the parent drawn") {
+    VoxelState state = make_state();
+    state.fade_ms = 100;
+    const ChunkId parent(4, 4, 4); // LOD 2
+    load(state, { parent });
+    state.update_fade(0);
+    state.update_fade(100);
+    scan(state, children_of(parent));
+    update(state);
+    scan(state, { ChunkMath::get_parent_from_child(parent) });
+    update(state);
+    state.update_fade(110);
+    CHECK(state.fade_header(parent).out_mask == 0);
+    state.update_fade(300);
+    CHECK(state.hidden_mask(parent) == 0);
+}
+
+// An octant's fade-out ends from the full clock: an update after more than the 16-bit stamps' range still ends it.
+TEST_CASE("LOD fade: a fade-out ends after a pause longer than the 16-bit stamps' range") {
+    VoxelState state = make_state();
+    state.fade_ms = 100;
+    const ChunkId parent(4, 4, 4);
+    load(state, { parent });
+    state.update_fade(0);
+    state.update_fade(100);
+    const std::vector<ChunkId> children = children_of(parent);
+    scan(state, children);
+    update(state);
+    load(state, children);
+    state.update_fade(200);
+    CHECK(state.fade_header(parent).out_mask == 0xFFu);
+    CHECK(state.update_fade(200 + 65536 + 50) == true); // 16 bits read 50 ms in; the clock says it ended
+    CHECK(state.fade_header(parent).out_mask == 0);
+}
+
+TEST_CASE("LOD fade: a merge fades the parent in over its children, kept until they faded out") {
+    VoxelState state = make_state();
+    state.fade_ms = 100;
+    const std::vector<ChunkId> children = children_of(PARENT);
+    scan(state, children);
+    load(state, children);
+    state.update_fade(0);
+    state.update_fade(100);
+    scan(state, { PARENT });
+    update(state);
+    load(state, { PARENT });
+    CHECK(pending(state, PARENT)); // not drawn before its stamp
+    CHECK(state.update_fade(1000) == false);
+    CHECK(fading_in_from(state, PARENT, 1000));
+    for (const ChunkId &child : children) {
+        const PageFormat::FadeHeader h = state.fade_header(child);
+        CHECK(h.out_mask == 0xFFu);
+        CHECK(h.out_ms[3] == 1000);
+    }
+    update(state);
+    CHECK(state.to_destroy_chunk.is_empty());
+    CHECK(state.update_fade(1099) == false);
+    CHECK(state.update_fade(1100) == true);
+    update(state);
+    CHECK(state.to_destroy_chunk.size() == 8);
+    state.destroy_marked();
+    CHECK(state.fade_header(PARENT) == PageFormat::FadeHeader());
+    CHECK(state.fades.is_empty());
+}
+
+TEST_CASE("LOD fade: a split undone draws the parent whole again over its children fading out") {
+    VoxelState state = make_state();
+    state.fade_ms = 100;
+    load(state, { PARENT });
+    scan(state, { PARENT });
+    state.update_fade(0);
+    state.update_fade(100);
+    const std::vector<ChunkId> children = children_of(PARENT);
+    scan(state, children);
+    load(state, { children[0], children[1] });
+    state.update_fade(200);
+    CHECK(state.fade_header(PARENT).out_mask == 3u);
+    state.update_fade(300); // octants 0 and 1 hidden; the hold ends, the stall keeps it
+    CHECK(state.hidden_mask(PARENT) == Subcube::octants_bits(3u));
+
+    scan(state, { PARENT });
+    update(state);
+    state.update_fade(310);
+    CHECK(state.hidden_mask(PARENT) == 0);
+    CHECK(state.fade_header(PARENT) == PageFormat::FadeHeader());
+    CHECK(state.fade_header(children[0]).out_mask == 0xFFu);
+    CHECK(state.fade_header(children[0]).out_ms[0] == 310);
+    update(state);
+    CHECK(state.to_destroy_chunk.is_empty());
+    CHECK(state.update_fade(410) == true);
+    update(state);
+    CHECK(state.to_destroy_chunk.size() == 2);
+}
+
+TEST_CASE("LOD fade: off, chunks are drawn at once and stalled ones hide each covered sub-cube") {
+    VoxelState state = make_state();
+    load(state, { PARENT });
+    const std::vector<ChunkId> children = children_of(PARENT);
+    scan(state, children);
+    load(state, { children[0] });
+    CHECK(state.update_fade(0) == false);
+    CHECK(state.fades.is_empty());
+    CHECK(state.fade_header(children[0]) == PageFormat::FadeHeader());
+    CHECK(state.hidden_mask(PARENT) == ChunkMath::subcube_bits(PARENT, children[0]));
+}
+
+TEST_CASE("LOD fade: fade stamps wrap with the clock") {
+    VoxelState state = make_state();
+    state.fade_ms = 100;
+    load(state, { PARENT });
+    const std::vector<ChunkId> children = children_of(PARENT);
+    scan(state, children);
+    load(state, children);
+    const uint32_t t0 = 0xFFFFFFC0u; // 64 ms before the 32-bit clock wraps
+    state.update_fade(t0);
+    CHECK(state.fade_header(PARENT).out_ms[0] == uint16_t(t0));
+    CHECK(state.update_fade(t0 + 99) == false);
+    CHECK(state.update_fade(t0 + 100) == true);
+    CHECK(state.hidden_mask(PARENT) == ~uint64_t(0));
+    CHECK(state.fades.size() == 1); // the parent's expired octants; the children are drawn whole
+}
+
 TEST_CASE("VoxelState: an unrelated chunk outside the scan is destroyed at once") {
     VoxelState state = make_state();
     load(state, { ChunkId(1, 1, 1), ChunkId(-31, 1, 1) });
@@ -198,20 +403,28 @@ void sim_scan_node(const ChunkId &p_node, int p_lod, const double p_camera[3], d
     }
 }
 
-// The rows of the chunks as the GPU holds them: each output is a fresh row range (its serial in quad_offset) that
-// hides nothing until set_hidden writes it, and is gone once released.
+// The rows of the chunks as the GPU holds them: each output is a fresh row range (its serial in quad_offset) whose
+// header is the emit pass's (nothing hidden, pending) until set_header writes it, and is gone once released.
 struct MockPages : ChunkReleaser {
-    ov::HashMap<uint32_t, uint64_t, ov::DefaultHash> rows;
+    struct Row {
+        uint64_t hidden = 0;
+        PageFormat::FadeHeader fade;
+    };
+    ov::HashMap<uint32_t, Row, ov::DefaultHash> rows;
     uint32_t next = 0;
 
     void load(ChunkOutput &r_out) {
         r_out.owner = this;
         r_out.quad_count = 1;
         r_out.quad_offset = next++;
-        rows.insert(r_out.quad_offset, 0);
+        Row row;
+        row.fade.flags = PageFormat::FADE_PENDING;
+        rows.insert(r_out.quad_offset, row);
     }
     void release_chunk(const ChunkOutput &p_chunk) override { rows.erase(p_chunk.quad_offset); }
-    void set_hidden(const ChunkOutput &p_chunk, uint64_t p_mask) override { rows[p_chunk.quad_offset] = p_mask; }
+    void set_header(const ChunkOutput &p_chunk, uint64_t p_hidden, const PageFormat::FadeHeader &p_fade) override {
+        rows[p_chunk.quad_offset] = Row{ p_hidden, p_fade };
+    }
 };
 
 struct Sim {
@@ -220,6 +433,8 @@ struct Sim {
     VoxelState state;
     double camera[3] = { 0.0, 0.0, 0.0 };
     double split = 2.0;
+    uint32_t clock = 0; // the fade clock (ms): FRAME_MS a frame
+    static constexpr uint32_t FRAME_MS = 7;
 
     // Discoverer: the latest scan and its delta, until the main thread takes them (a skipped scan's delta
     // is merged into the next one, like ChunkDiscoverer::_publish).
@@ -240,10 +455,11 @@ struct Sim {
     // Broken invariants, counted (doctest's REQUIRE needs exceptions); a run stops at the first.
     int64_t failures = 0;
 
-    explicit Sim(uint64_t p_seed) :
+    explicit Sim(uint64_t p_seed, uint32_t p_fade_ms = 0) :
             rng(p_seed) {
         state.set_max_lod(SIM_MAX_LOD);
         state.verify = true;
+        state.fade_ms = p_fade_ms;
     }
 
     int uniform(int p_n) { return int(rng() % uint64_t(p_n)); }
@@ -327,13 +543,20 @@ struct Sim {
         }
         destroyed += state.to_destroy_chunk.size();
         state.destroy_marked();
-        // After compaction (none here): every loaded chunk's rows hide what its coverage says.
+        // After compaction (none here): every loaded chunk's rows hide what its coverage says, and fade as its fade says
+        // (with the fade off, the rows' fade is never read).
+        clock += FRAME_MS;
+        state.update_fade(clock);
         state.push_coverage();
         for (const auto &kv : state.loaded_chunk) {
-            const uint64_t *row = pages.rows.getptr(kv.second.quad_offset);
-            failures += row && *row == state.hidden_mask(kv.first) ? 0 : 1;
+            const MockPages::Row *row = pages.rows.getptr(kv.second.quad_offset);
+            failures += row && row->hidden == state.hidden_mask(kv.first) ? 0 : 1;
+            failures += !row || state.fade_ms == 0 || row->fade == state.fade_header(kv.first) ? 0 : 1;
         }
         failures += pages.rows.size() == state.loaded_chunk.size() ? 0 : 1;
+        for (const auto &kv : state.fades) {
+            failures += state.loaded_chunk.has(kv.first) ? 0 : 1;
+        }
     }
 
     // The incremental destroy check against the full recompute (which also checks dirty = scan - loaded
@@ -383,7 +606,8 @@ struct Sim {
         if (published) {
             take_scan();
         }
-        for (int guard = 0; guard < 100000 && (!queue.empty() || !in_flight.empty() || !state.to_destroy_chunk.is_empty()); guard++) {
+        for (int guard = 0; guard < 100000 && (!queue.empty() || !in_flight.empty() || !state.to_destroy_chunk.is_empty() || !state.fades.is_empty());
+                guard++) {
             dispatch();
             while (!in_flight.empty()) {
                 result();
@@ -419,4 +643,23 @@ TEST_CASE("VoxelState: randomized scans and results, incremental destroy = full 
                 " results (", sim.stale_results, " stale), ", sim.destroyed, " destroyed, last scan ", sim.state.scanned_chunk->size(), " chunks");
     }
     CHECK(events >= 100000);
+}
+
+// The same with the LOD fade: the holds keep the incremental destroy equal to the recompute, the rows' fade headers
+// follow the state, and once the camera stops every fade ends (nothing left pending or held, the loaded set = the scan).
+TEST_CASE("LOD fade: randomized scans and results, incremental destroy = full recompute, every fade ends") {
+    for (uint64_t seed = 1; seed <= 3; seed++) {
+        Sim sim(seed, 50);
+        for (int i = 0; i < 20000 && sim.failures == 0; i++) {
+            sim.step();
+            if (i % 5000 == 4999) {
+                sim.settle();
+                CHECK(sim.state.fades.is_empty());
+            }
+        }
+        CHECK(sim.failures == 0);
+        CHECK(sim.state.stats.fades_started > 0);
+        CHECK(sim.state.stats.fade_holds > 0);
+        MESSAGE("seed ", seed, ": ", sim.events, " events, ", sim.state.stats.fades_started, " fades, ", sim.state.stats.fade_holds, " holds");
+    }
 }

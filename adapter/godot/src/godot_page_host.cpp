@@ -37,7 +37,7 @@ uniform sampler2D material_tex : filter_nearest, repeat_disable;
 // 0 shaded, 1 normals, 2 lod, 3 page, 4 shaded + quad wireframe, 5 chunk hash,
 // 6 group (INSTANCE_ID), 7 quad index within the group (VERTEX_ID / 4), 8 faceted, 9 material, 10 / 11 bark seam
 // probe (bench.gd --probe), 12 biome (the materials' debug colours), 13 coverage (the quads a stalled chunk hides are
-// drawn magenta, those it still draws orange)
+// drawn magenta, those it still draws orange), 14 LOD fade (chunks fading in cyan, octants fading out magenta)
 uniform int debug_view = 0;
 uniform float voxel_size = 0.5;
 // The slope colours, the heights and the contour lines read the base's up and altitude (base_up, base_altitude:
@@ -53,6 +53,14 @@ uniform float pos_scale = 256.0; // PageFormat::pos_scale(chunk_size), set by th
 // colours see the unpushed surface and the dip along chunk borders keeps the colour around it.
 uniform float skirt_depth_m[32];
 instance uniform int page_id = 0;
+// The LOD fade (PageHost::set_fade): the fade clock (ms) and the fade's duration (ms, 0: off).
+global uniform uint ov_fade_now;
+global uniform uint ov_fade_ms;
+
+uvec4 page_texel(ivec2 texel) {
+    return texelFetch(quad_tex, texel, 0);
+}
+/*GLSL_PAGE_FADE*/
 
 varying vec3 v_world_normal;
 varying vec2 v_quad_uv;
@@ -68,6 +76,7 @@ varying float v_height;
 // fragment reads costs setup per triangle.
 varying flat ivec2 v_materials;
 varying vec3 v_world_pos; // the fragment's position (metres, render space), set by fragment() for light()
+varying flat vec2 v_fade; // the quad's LOD fade (page_fade: x faded in, y faded out); (1, 0) drawn
 
 vec3 hash3(vec3 p) {
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -126,6 +135,11 @@ void vertex() {
         if (hidden && debug_view != 13) {
             world = chunk_min;
         }
+    }
+    // LOD fade (page_format.hpp): not started or over, one point; fading, the fragments dither.
+    v_fade = page_quad_fade(h1, INSTANCE_ID, int(HEADER_TEXELS) + (VERTEX_ID & ~3), pos_scale, skirt_size, voxel_dim, ov_fade_now, ov_fade_ms);
+    if (v_fade.x <= 0.0 || v_fade.y >= 1.0) {
+        world = chunk_min;
     }
     vec3 n = c != uvec4(0u) ? page_decode_normal(c) : vec3(0.0, 1.0, 0.0);
     // The quad's materials (quad_materials), from the provoking corner A: only A reads the other corners (the quad's
@@ -215,6 +229,8 @@ void fragment() {
     } else if (debug_view == 13) {
         int coverage = v_ids.y >> int(QUAD_INDEX_BITS);
         albedo = coverage == 2 ? vec3(0.9, 0.1, 0.9) : (coverage == 1 ? vec3(1.0, 0.5, 0.0) : albedo);
+    } else if (debug_view == 14) {
+        albedo = v_fade.y > 0.0 ? vec3(0.9, 0.1, 0.9) : (v_fade.x < 1.0 ? vec3(0.1, 0.8, 0.9) : albedo);
     } else if (debug_view == 10 || debug_view == 11) {
         // Bark seam probe (bench.gd --probe, read by tools/bark_seams.py): bytes, written through the inverse of the
         // sRGB encoding (the bench sets a linear tonemapper, no grade, glow or fog; SPECULAR 0 below), so each
@@ -270,6 +286,7 @@ void fragment() {
         // debug view, the shaded view without an atmosphere): no haze.
         FOG = vec4(0.0);
     }
+    /*FADE_DISCARD*/
 }
 
 // Lambert (Godot's default diffuse: LIGHT_COLOR carries the PI; the albedo is applied after), with the sun cut by
@@ -359,10 +376,26 @@ GodotPageHost::GodotPageHost(RID p_scenario, RDDevice *p_device) :
     base_mesh = rs->mesh_create();
     rs->mesh_add_surface_from_arrays(base_mesh, RenderingServer::PRIMITIVE_TRIANGLES, arrays);
 
+    static bool globals_added = false;
+    if (!globals_added) {
+        globals_added = true;
+        rs->global_shader_parameter_add("ov_fade_now", RenderingServer::GLOBAL_VAR_TYPE_UINT, 0);
+        rs->global_shader_parameter_add("ov_fade_ms", RenderingServer::GLOBAL_VAR_TYPE_UINT, 0);
+    }
+    rs->global_shader_parameter_set("ov_fade_ms", 0); // a previous host's world may have had the fade on
     shader = rs->shader_create();
-    rs->shader_set_code(shader,
+    _set_shader_code(false);
+}
+
+void GodotPageHost::_set_shader_code(bool p_fade) {
+    // Last in fragment() (the fragment's other work is the same either way): the LOD fade's dither, complementary between
+    // a chunk fading in and what it replaces fading out. Only with the fade on: a shader that can discard loses early depth.
+    static constexpr const char FADE_DISCARD[] = "if (v_fade != vec2(1.0, 0.0) && !page_fade_keep(v_fade, FRAGCOORD.xy)) {\n        discard;\n    }";
+    RenderingServer::get_singleton()->shader_set_code(shader,
             String(PAGE_SHADER)
                     .replace("/*GLSL_PAGE_DECODE*/", godot_str(PageFormat::glsl_decode() + Material::glsl_constants()))
+                    .replace("/*GLSL_PAGE_FADE*/", godot_str(PageFormat::glsl_fade()))
+                    .replace("/*FADE_DISCARD*/", p_fade ? FADE_DISCARD : "")
                     .replace("/*GLSL_CLOUDS*/", VoxelSky::glsl_clouds() + VoxelSky::glsl_atmosphere())
                     .replace("/*GLSL_PAGE_SHADING*/", godot_str(PageShading::glsl()))
                     .replace("/*GLSL_SEA_SHORE*/", godot_str(Sea::glsl_uniforms() + Sea::glsl_shore())));
@@ -517,6 +550,21 @@ void GodotPageHost::set_materials(const Material::Library::Image &p_image) {
 
 void GodotPageHost::set_debug_view(int p_view) {
     set_material_param("debug_view", p_view);
+}
+
+void GodotPageHost::set_fade(uint32_t p_now_ms, uint32_t p_duration_ms) {
+    RenderingServer *rs = RenderingServer::get_singleton();
+    if (p_duration_ms == 0 && fade_ms == 0) {
+        return;
+    }
+    rs->global_shader_parameter_set("ov_fade_now", int64_t(p_now_ms));
+    if (p_duration_ms != fade_ms) {
+        rs->global_shader_parameter_set("ov_fade_ms", int64_t(p_duration_ms));
+        if ((p_duration_ms > 0) != (fade_ms > 0)) {
+            _set_shader_code(p_duration_ms > 0);
+        }
+        fade_ms = p_duration_ms;
+    }
 }
 
 ov::gpu::Buffer GodotPageHost::rt_attach_page(int p_page, ov::gpu::Texture p_texture) {
