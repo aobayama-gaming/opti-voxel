@@ -1,5 +1,6 @@
 #include "test_common.hpp"
 
+#include "chunk_borders.hpp"
 #include "chunk_memory.hpp"
 
 #include <cmath>
@@ -277,11 +278,15 @@ struct Sim {
     int64_t overlaps = 0;
     int64_t holes = 0;
 
-    explicit Sim(uint64_t p_seed, uint32_t p_fade_ms = 0) :
+    int64_t border_mismatches = 0; // LOD band: stored borders != recomputed
+    int64_t band_faces = 0; // chunk-frames with a border code (the test sees some)
+
+    explicit Sim(uint64_t p_seed, uint32_t p_fade_ms = 0, bool p_band = false) :
             rng(p_seed) {
         state.set_max_lod(SIM_MAX_LOD);
         state.verify = true;
         state.fade_ms = p_fade_ms;
+        state.lod_band = p_band;
     }
 
     int64_t unpaired_dying = 0; // VoxelState::audit_fade, summed
@@ -427,6 +432,12 @@ struct Sim {
         };
         for (const auto &kv : state.loaded_chunk) {
             check_rows(kv.first, kv.second);
+            if (state.lod_band) {
+                // The incremental borders = a recompute from scratch.
+                const uint16_t full = ChunkBorders::compute(kv.first, [&](const ChunkId &p) { return state.drawn_lod_at(p); });
+                border_mismatches += state.fade_header(kv.first).borders == full ? 0 : 1;
+                band_faces += full != 0 ? 1 : 0;
+            }
         }
         for (const auto &kv : state.dying) {
             check_rows(kv.first, kv.second);
@@ -699,5 +710,24 @@ TEST_CASE("LOD fade: randomized scans and results over the rule: same destroy, h
         CHECK(on.unpaired_loaded * 1000 < on.state.stats.fades_started);
         CHECK(on.overlaps * 100 <= off.overlaps * 115);
         MESSAGE("seed ", seed, ": overlaps ", off.overlaps, " off, ", on.overlaps, " on; holes ", off.holes, " off, ", on.holes, " on; ", on.state.stats.fades_started, " fades, ", on.state.stats.fades_dying, " dying; unpaired fade-outs: ", on.unpaired_loaded, " sub-cube sets, ", on.unpaired_dying, " dying chunks (to nothing)");
+    }
+}
+
+// LOD band: every loaded chunk's border codes, kept up to date per change, equal the recompute from scratch at every
+// frame, with the fade off and on (pending chunks, hidden and fading sub-cubes, dying chunks).
+TEST_CASE("LOD band: randomized scans and results, incremental borders = recompute") {
+    for (uint32_t fade_ms : { 0u, 50u }) {
+        Sim sim(7, fade_ms, true);
+        for (int i = 0; i < 6000 && sim.failures == 0 && sim.border_mismatches == 0; i++) {
+            sim.step();
+            if (i % 2000 == 1999) {
+                sim.settle();
+            }
+        }
+        CHECK(sim.failures == 0);
+        CHECK(sim.border_mismatches == 0);
+        CHECK(sim.band_faces > 0);
+        CHECK(sim.state.stats.borders_changed > 0);
+        MESSAGE("fade ", fade_ms, " ms: ", sim.state.stats.borders_changed, " border changes, ", sim.band_faces, " chunk-frames with borders");
     }
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "chunk_borders.hpp"
 #include "chunk_math.hpp"
 #include "chunk_output.hpp"
 #include "ov/containers.hpp"
@@ -95,9 +96,7 @@ struct ScanDelta {
 // LOD of the chunk of p_scan holding the LOD0 chunk `p_point` (odd coordinates), or -1.
 inline int scanned_lod_at(const LODHashSet &p_scan, const ChunkId &p_point, int p_max_lod) {
     for (int lod = 0; lod <= p_max_lod; lod++) {
-        const int64_t span = int64_t(2) << lod; // a LOD-lod chunk spans 2^(lod+1) units
-        auto centre = [span, lod](int64_t v) { return WorldCoord::floor_div(v, span) * span + (int64_t(1) << lod); };
-        if (p_scan.has(ChunkId(centre(p_point.x), centre(p_point.y), centre(p_point.z)))) {
+        if (p_scan.has(ChunkBorders::chunk_at_lod(p_point, lod))) {
             return lod;
         }
     }

@@ -1,5 +1,7 @@
 #include "chunk_memory.hpp"
 
+#include "chunk_borders.hpp"
+
 #include <algorithm>
 
 void VoxelState::add_scan_chunk(std::unique_ptr<LODHashSet> p_scanned_chunk, const ScanDelta &p_delta) {
@@ -72,6 +74,8 @@ void VoxelState::add_new_loaded(ChunkOutput &new_output) {
             fade_pending.push_back(id);
         }
         coverage_changed.insert(id); // its header: pending, or drawn (a dying copy's)
+    } else if (lod_band) {
+        coverage_changed.insert(id); // its borders, and its neighbours'
     }
 
     if (dirty_chunk.erase(id)) {
@@ -193,6 +197,12 @@ void VoxelState::destroy_marked() {
         }
         loaded_chunk.erase(kv.first);
         leaving.erase(kv.first);
+        if (lod_band) {
+            border_gone.push_back(kv.first);
+            if (borders.erase(kv.first) && dying.has(kv.first)) {
+                coverage_changed.insert(kv.first); // fading out, its overlap drawn whole
+            }
+        }
         // No dirty chunk has it as anchor (update_destroy's split rule), so no anchor changes.
         if (verify && stalled.has(kv.first)) {
             stats.verify_mismatches++;
@@ -201,7 +211,84 @@ void VoxelState::destroy_marked() {
     to_destroy_chunk.clear();
 }
 
+int VoxelState::drawn_lod_at(const ChunkId &p_point) const {
+    for (int lod = 0; lod < loaded_chunk.max_lod; lod++) {
+        const ChunkId id = ChunkBorders::chunk_at_lod(p_point, lod);
+        if (!loaded_chunk.has(id)) {
+            continue;
+        }
+        const ChunkFade *fade = fades.getptr(id);
+        if (fade && (fade->flags & PageFormat::FADE_PENDING) != 0) {
+            continue; // not drawn yet: what it replaces still draws there
+        }
+        if (lod >= int(Subcube::AXIS_BITS) - 1 && (hidden_mask(id) & ChunkMath::subcube_bits(id, p_point)) != 0) {
+            continue;
+        }
+        return lod;
+    }
+    return -1;
+}
+
+void VoxelState::_update_borders() {
+    if (!lod_band) {
+        return;
+    }
+    // The chunks a change can concern: itself, every loaded chunk (any LOD) just past one of its faces, and its
+    // children, whose probes can land in it (a chunk 2+ LODs finer sees no band to it either way).
+    ov::HashSet<ChunkId, Vector3i64Hasher> near;
+    auto gather = [&](const ChunkId &p_id) {
+        if (loaded_chunk.has(p_id)) {
+            near.insert(p_id);
+        }
+        if (const int lod = ChunkMath::get_lod(p_id); lod > 0) {
+            const int64_t q = int64_t(1) << (lod - 1);
+            for (int i = 0; i < 8; i++) {
+                const ChunkId child = p_id + ChunkId((i & 1) ? q : -q, (i & 2) ? q : -q, (i & 4) ? q : -q);
+                if (loaded_chunk.has(child)) {
+                    near.insert(child);
+                }
+            }
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            for (int side = -1; side <= 1; side += 2) {
+                ChunkId probes[ChunkBorders::PROBES];
+                ChunkBorders::face_probes(p_id, axis, side, probes);
+                for (const ChunkId &p : probes) {
+                    for (int lod = 0; lod < loaded_chunk.max_lod; lod++) {
+                        const ChunkId c = ChunkBorders::chunk_at_lod(p, lod);
+                        if (loaded_chunk.has(c)) {
+                            near.insert(c);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    for (const ChunkId &id : coverage_changed) {
+        gather(id);
+    }
+    for (const ChunkId &id : border_gone) {
+        gather(id);
+    }
+    border_gone.clear();
+    for (const ChunkId &id : near) {
+        const uint16_t b = ChunkBorders::compute(id, [this](const ChunkId &p) { return drawn_lod_at(p); });
+        const uint16_t *old = borders.getptr(id);
+        if ((old ? *old : 0) == b) {
+            continue;
+        }
+        if (b == 0) {
+            borders.erase(id);
+        } else {
+            borders[id] = b;
+        }
+        coverage_changed.insert(id);
+        stats.borders_changed++;
+    }
+}
+
 void VoxelState::push_coverage() {
+    _update_borders();
     int64_t written = 0;
     for (const ChunkId &id : coverage_changed) {
         const ChunkOutput *output = find_output(id);
@@ -344,6 +431,9 @@ VoxelState::FadeAudit VoxelState::audit_fade(int p_max_examples) const {
 PageFormat::FadeHeader VoxelState::fade_header(const ChunkId &p_chunk) const {
     const ChunkFade *fade = fades.getptr(p_chunk);
     PageFormat::FadeHeader h;
+    if (const uint16_t *b = borders.getptr(p_chunk)) {
+        h.borders = *b;
+    }
     if (fade && (fade->flags != 0 || fade->out_mask != 0)) {
         h.stamp = fade_stamp;
         h.flags = fade->flags;
@@ -524,6 +614,8 @@ void VoxelState::clear() {
     fade_active.clear();
     fade_paired.clear();
     fade_retry.clear();
+    borders.clear();
+    border_gone.clear();
     set_max_lod(max_lod);
 }
 

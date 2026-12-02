@@ -1124,7 +1124,7 @@ void GPUDirectMesher::set_header(const ChunkOutput &p_chunk, uint64_t p_hidden, 
     w.page = p_chunk.page;
     w.first_row = p_chunk.quad_offset / QuadPagePool::QUAD_GROUP;
     w.rows = groups_of(p_chunk.quad_count);
-    PageFormat::encode_coverage(w.texels, int32_t(WorldCoord::lo32(p_chunk.chunk_id.z)), p_chunk.palette.offset, p_hidden, !p_fade.drawn());
+    PageFormat::encode_coverage(w.texels, int32_t(WorldCoord::lo32(p_chunk.chunk_id.z)), p_chunk.palette.offset, p_hidden, !p_fade.plain());
     PageFormat::encode_fade(w.texels + (PageFormat::FADE_TEXEL - PageFormat::HEADER_WRITE_FIRST) * PageFormat::TEXEL_CHANNELS, p_fade);
     stats.hidden_rows += w.rows;
 }

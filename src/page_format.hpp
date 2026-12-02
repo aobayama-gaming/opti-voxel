@@ -18,16 +18,17 @@
 //                                               never mix chunks), and b the offset of the chunk's palette
 //                                               block in the palette texture (palette_pool.hpp), its bit 31
 //                                               (COVERAGE_FLAG) set when texel 2 hides something, its bit 30
-//                                               (FADE_FLAG) when texels 3..5 say anything but drawn
+//                                               (FADE_FLAG) when texels 3..4 say anything but drawn plain
 //   texel 2          (h0, h1, h2, h3)          the chunk's hidden sub-cubes, 64 bits h0 | h1 << 16 | ...: the
 //                                               chunk split in sub-cubes (subcube.hpp), bit Subcube::bit set
 //                                               where its replacements have landed (coverage, VoxelState); a
 //                                               quad whose 4 corners are all in hidden sub-cubes isn't drawn.
 //                                               0 (what the emit pass, kills and fresh pages write) draws all.
 //                                               Only read when the flag is set: rows without one cost no fetch
-//   texel 3          (s, f, 0, 0)              the LOD fade (FadeHeader, VoxelState::fades): s its start (the fade
+//   texel 3          (s, f, n, 0)              the LOD fade (FadeHeader, VoxelState::fades): s its start (the fade
 //                                               clock's low 16 bits, ms), f its flags (FADE_PENDING: not drawn yet,
-//                                               FADE_IN: fading in from s)
+//                                               FADE_IN: fading in from s); n what each face has across it for the
+//                                               LOD band (chunk_borders.hpp: 2 bits a face; 0: drawn whole)
 //   texel 4          (o0, o1, o2, o3)          the sub-cubes fading out from s (64 bits, as texel 2; all: the
 //                                               chunk). The emit pass writes FADE_PENDING: a new chunk waits for its
 //                                               stamp. Only read while the fade is on (a duration > 0; off, all draws)
@@ -143,16 +144,21 @@ struct FadeHeader {
     uint16_t stamp = 0; // the fade's start (with FADE_IN or a sub-cube fading out)
     uint16_t flags = 0; // FADE_PENDING | FADE_IN
     uint64_t out_mask = 0; // the sub-cubes fading out (Subcube::bit; all: the chunk)
+    uint16_t borders = 0; // what each face has across it, for the LOD band (ChunkBorders; 0: nothing blended)
 
-    bool operator==(const FadeHeader &p_o) const { return stamp == p_o.stamp && flags == p_o.flags && out_mask == p_o.out_mask; }
+    bool operator==(const FadeHeader &p_o) const {
+        return stamp == p_o.stamp && flags == p_o.flags && out_mask == p_o.out_mask && borders == p_o.borders;
+    }
     bool drawn() const { return flags == 0 && out_mask == 0; }
+    // Drawn whole, no band: the texels needn't be read (no FADE_FLAG).
+    bool plain() const { return drawn() && borders == 0; }
 };
 
 // Header texels 3 and 4 holding p_fade.
 inline void encode_fade(uint16_t r_texels[FADE_TEXELS * TEXEL_CHANNELS], const FadeHeader &p_fade) {
     r_texels[0] = p_fade.stamp;
     r_texels[1] = p_fade.flags;
-    r_texels[2] = 0;
+    r_texels[2] = p_fade.borders;
     r_texels[3] = 0;
     for (uint32_t i = 0; i < TEXEL_CHANNELS; i++) {
         r_texels[TEXEL_CHANNELS + i] = uint16_t(p_fade.out_mask >> (16 * i));
@@ -164,6 +170,7 @@ inline FadeHeader header_fade(const uint16_t *p_row) {
     FadeHeader h;
     h.stamp = f[0];
     h.flags = f[1];
+    h.borders = f[2];
     for (uint32_t i = 0; i < TEXEL_CHANNELS; i++) {
         h.out_mask |= uint64_t(f[TEXEL_CHANNELS + i]) << (16 * i);
     }
