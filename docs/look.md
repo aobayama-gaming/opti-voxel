@@ -82,7 +82,9 @@ render contract (`BaseSurface::glsl_render`, `docs/terrain.md`), so another base
   and `atmo_sun_dir` from VoxelSky, which also hands the terrain the sun's direction; without a VoxelSky, as in the
   mixer's view, VoxelTerrain sets `atmo_sun_dir` from its DirectionalLight3D sibling); the textures reach the materials through
   `texture_rd_create` (the pages) and the sky material's RID. With the atmosphere on, the environment's fog stays
-  enabled at density 0 (Godot drops a shader's `FOG` without it): the atmosphere is the haze.
+  enabled at density 0 (Godot drops a shader's `FOG` without it): the atmosphere is the haze. Every other path (the
+  debug views, a world without an atmosphere) writes `FOG` = 0: a `FOG` written on some paths only is undefined on the
+  rest, and those surfaces drew black.
 - **Checked:** `AtmosphereCheck` (in `frame_test.sh`'s report, `atmosphere_check`): the passes against a CPU reference
   in double, sample for sample, for a flat base, Earth at its pole and 100 km up and a 2 km planet: worst relative
   error under 0.1% (half floats), and the running object's volume. Cost (forest5cm, steady, RTX 3070 Laptop, 2 runs
