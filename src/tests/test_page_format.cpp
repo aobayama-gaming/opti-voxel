@@ -55,8 +55,8 @@ float angle_deg(const godot::Vector3 &p_a, const godot::Vector3 &p_b) {
 } // namespace
 
 TEST_CASE("PageFormat: layout constants") {
-    CHECK(TEX_WIDTH == 262);
-    CHECK(ROW_BYTES == 262 * 8);
+    CHECK(TEX_WIDTH == 261);
+    CHECK(ROW_BYTES == 261 * 8);
     CHECK(pos_frac_bits(32) == 8);
     CHECK(pos_scale(32) == 256.0f);
     CHECK(pos_frac_bits(16) == 9);
@@ -127,17 +127,14 @@ TEST_CASE("PageFormat: the coverage texel holds the hidden mask, flagged in the 
     CHECK(godot_str(glsl_decode()).contains("uint bit = s.x + PAGE_COVERAGE_AXIS * (s.y + PAGE_COVERAGE_AXIS * s.z);"));
 }
 
-TEST_CASE("PageFormat: the fade texels hold the fade-in start, the flags and the octants' fade-out starts") {
+TEST_CASE("PageFormat: the fade texels hold the stamp, the flags and the sub-cubes fading out") {
     std::vector<uint16_t> row_data(TEX_WIDTH * TEXEL_CHANNELS, 0);
     CHECK(header_fade(row_data.data()) == FadeHeader()); // a fresh or killed row: drawn
     FadeHeader f;
-    f.in_ms = 0xFEDCBA98u;
+    f.stamp = 0xFEDC;
     f.flags = FADE_IN;
-    f.out_mask = 0xA5u;
-    for (uint32_t k = 0; k < Subcube::OCTANTS; k++) {
-        f.out_ms[k] = uint16_t(1000 * k + 7);
-    }
-    // What rt_set_header writes after the coverage texels: texels 1..5 in one run.
+    f.out_mask = 0x8000'0000'0001'00A5ull;
+    // What rt_set_header writes: texels 1..4 in one run.
     uint16_t texels[HEADER_WRITE_TEXELS * TEXEL_CHANNELS];
     encode_coverage(texels, -2147483647, 0x12345670u, 5, true); // FADE_FLAG set: masked out of the palette block
     encode_fade(texels + (FADE_TEXEL - HEADER_WRITE_FIRST) * TEXEL_CHANNELS, f);
@@ -146,14 +143,12 @@ TEST_CASE("PageFormat: the fade texels hold the fade-in start, the flags and the
     CHECK(header_hidden(row_data.data()) == 5);
     CHECK(header_palette(row_data.data()) == 0x12345670u);
     CHECK(FADE_TEXEL + FADE_TEXELS == HEADER_TEXELS);
-    CHECK((FADE_PENDING | FADE_IN) < (1u << FADE_OUT_SHIFT));
-    CHECK(Subcube::OCTANTS + FADE_OUT_SHIFT <= 16);
     const String glsl = godot_str(glsl_decode());
     CHECK(glsl.contains(vformat("const uint PAGE_FADE_TEXEL = %du;", FADE_TEXEL)));
-    CHECK(glsl.contains(vformat("const uint PAGE_FADE_OUT_SHIFT = %du;", FADE_OUT_SHIFT)));
-    // The emit pass writes a fresh chunk pending.
-    CHECK(godot_str(glsl_encode()).contains("uvec4(0u, 0u, PAGE_FADE_PENDING, 0u)"));
+    // The emit pass writes a fresh chunk pending; the fade's out mask is read like the coverage mask.
+    CHECK(godot_str(glsl_encode()).contains("uvec4(0u, PAGE_FADE_PENDING, 0u, 0u)"));
     CHECK(godot_str(glsl_encode()).contains("palette_block | PAGE_FADE_FLAG"));
+    CHECK(godot_str(glsl_fade()).contains("page_subcube_hidden(out_mask, s)"));
 }
 
 TEST_CASE("PageFormat: the fade's dither is complementary: a pixel is drawn by exactly one side at any progress") {

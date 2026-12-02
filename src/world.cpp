@@ -417,7 +417,16 @@ void World::frame(const Float3 *p_camera_pos, const Float3 *p_camera_forward, do
     {
         Section section(process_stats.coverage, "coverage");
         const uint32_t fade_now = uint32_t((now_usec() - start_usec) / 1000);
-        destroy_dirty = state.update_fade(fade_now) || destroy_dirty;
+        state.update_fade(fade_now);
+        if (config.destroy_verify && state.fade_ms > 0) {
+            const VoxelState::FadeAudit fade_audit = state.audit_fade(3);
+            for (const ov::str &example : fade_audit.examples) {
+                OV_ERR_PRINT(ov::format("World: fade over nothing (frame %d, fade clock %d ms): %s", exec_time, fade_now, example));
+            }
+            for (const ov::str &example : fade_audit.in_examples) {
+                VLOG(1, "World: fade in over nothing (frame ", exec_time, "): ", example);
+            }
+        }
         state.push_coverage();
         direct_mesher->flush_headers(); // this frame: a re-meshed chunk's old rows were killed with compaction
         hosts.pages->set_fade(fade_now, state.fade_ms);
@@ -822,8 +831,9 @@ ov::Value World::debug_stats() {
     // Frames a stalled parent stays drawn over its children (first stalled sub-cube to the last cleared), cumulative.
     destroy["handoff_frames"] = to_value(vs.handoff_frames);
     destroy["fades_started"] = vs.fades_started;
-    destroy["fade_holds"] = vs.fade_holds;
+    destroy["fades_dying"] = vs.fades_dying;
     destroy["fading"] = int64_t(state.fades.size());
+    destroy["dying"] = int64_t(state.dying.size());
     d["destroy"] = destroy;
 
     if (weather) {
@@ -885,6 +895,7 @@ void World::stop(Kept *r_kept) {
             kv.second.free();
         }
         state.loaded_chunk.clear();
+        state.free_dying();
     }
 
     weather.reset(); // its tick running finishes

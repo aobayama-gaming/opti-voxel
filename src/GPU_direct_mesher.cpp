@@ -1275,7 +1275,7 @@ bool GPUDirectMesher::_compact_pages(const std::vector<int> &p_pages, VoxelState
             ps.live_quads += moved.count;
             ps.live_groups += rows;
 
-            ChunkOutput *out = r_state.loaded_chunk.getptr(m.chunk.id);
+            ChunkOutput *out = r_state.find_output(m.chunk.id); // a dying chunk still has rows
             if (out && out->owner == this && out->page == m.src_page) {
                 out->page = page;
                 out->quad_offset = moved.offset;

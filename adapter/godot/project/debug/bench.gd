@@ -23,6 +23,8 @@ extends Node3D
 ##   --approach_from=M            approach scenario: metres above the start pose (default 1500)
 ##   --approach_out=M             approach scenario: metres from the start along -X, the fly's -direction (default 2000)
 ##   --approach_seconds=S         approach scenario: wall-clock duration of the flight (default 20)
+##   --approach_cycles=N          approach scenario: N flights in with N - 1 back out between them (default 1): LOD
+##                                splits and merges at speed, both ways
 ##   --approach_shots=DIR         approach scenario: a screenshot every --approach_shot_every seconds (default 1),
 ##                                DIR/approach_<i>_<S>s.png (relative to the run dir), in the --view of the run: run it
 ##                                twice (--view=0, --view=2) for shaded and LOD sheets, as rise does
@@ -279,13 +281,16 @@ func _place_for_approach() -> void:
 ## --approach_shot_every seconds; true on arrival (the start pose's position and rotation set).
 func _run_approach() -> bool:
 	var elapsed := (Time.get_ticks_usec() - phase_start_usec) * 1e-6
+	# --approach_cycles=N: N legs in, N - 1 back out between them (in, out, in, ...), each --approach_seconds long.
+	var legs := 2 * int(args.get("approach_cycles", "1")) - 1
 	var t := elapsed / float(args.get("approach_seconds", "20"))
-	camera.global_position = approach_from_pos.lerp(start_pos, minf(t, 1.0))
+	var leg := fmod(minf(t, float(legs)), 2.0)
+	camera.global_position = approach_from_pos.lerp(start_pos, leg if leg <= 1.0 else 2.0 - leg)
 	var every := float(args.get("approach_shot_every", "1"))
 	if args.has("approach_shots") and elapsed >= approach_shot_next * every:
-		_save_shot("%s/approach_%02d_%ds.png" % [args["approach_shots"], approach_shot_next, int(approach_shot_next * every)])
+		_save_shot("%s/approach_%03d_%ds.png" % [args["approach_shots"], approach_shot_next, int(approach_shot_next * every)])
 		approach_shot_next += 1
-	if t < 1.0:
+	if t < float(legs):
 		return false
 	camera.global_position = start_pos
 	camera.rotation_degrees = start_rot

@@ -25,14 +25,14 @@
 //                                               quad whose 4 corners are all in hidden sub-cubes isn't drawn.
 //                                               0 (what the emit pass, kills and fresh pages write) draws all.
 //                                               Only read when the flag is set: rows without one cost no fetch
-//   texel 3          (i lo, i hi, f, 0)        the LOD fade (FadeHeader, VoxelState::fades): i the fade-in start
-//                                               (ms on the world's fade clock), f its flags (FADE_PENDING: not drawn
-//                                               yet, FADE_IN: fading in from i) | the octants fading out << 8
-//   texels 4, 5      (o0, o1, o2, o3) ...      octant k's fade-out start, the clock's low 16 bits. The emit pass
-//                                               writes FADE_PENDING and no octant: a fresh chunk waits for its stamp.
-//                                               Only read while the fade is on (a duration > 0; off, all draws) and
-//                                               on rows with FADE_FLAG: the others cost no fetch
-//   texel 6 + 4q + k corner k of quad q
+//   texel 3          (s, f, 0, 0)              the LOD fade (FadeHeader, VoxelState::fades): s its start (the fade
+//                                               clock's low 16 bits, ms), f its flags (FADE_PENDING: not drawn yet,
+//                                               FADE_IN: fading in from s)
+//   texel 4          (o0, o1, o2, o3)          the sub-cubes fading out from s (64 bits, as texel 2; all: the
+//                                               chunk). The emit pass writes FADE_PENDING: a new chunk waits for its
+//                                               stamp. Only read while the fade is on (a duration > 0; off, all draws)
+//                                               and on rows with FADE_FLAG: the others cost no fetch
+//   texel 5 + 4q + k corner k of quad q
 // A corner is its position in the chunk's vertex grid (the grid the SDF is sampled on, skirt
 // included) as 3 x POS_BITS fixed point, a PALETTE_BITS palette index p spread over the top bits of the
 // three position channels, and its normal n = nx | ny << 8 as 2 x 8-bit octahedral:
@@ -46,13 +46,12 @@ static constexpr uint32_t QUAD_GROUP = 64;
 static constexpr uint32_t QUAD_INDEX_BITS = 6; // a quad's index within its group
 static_assert(1u << QUAD_INDEX_BITS == QUAD_GROUP, "QUAD_INDEX_BITS indexes a group");
 static constexpr uint32_t TEXEL_CHANNELS = 4; // uint16 each
-static constexpr uint32_t HEADER_TEXELS = 6;
+static constexpr uint32_t HEADER_TEXELS = 5;
 static constexpr uint32_t COVERAGE_TEXEL = 2; // the hidden sub-cubes (above)
-static constexpr uint32_t FADE_TEXEL = 3; // the LOD fade (above), then the octants' fade-out starts
-static constexpr uint32_t FADE_TEXELS = 1 + Subcube::OCTANTS / TEXEL_CHANNELS; // then a 16-bit start per channel
-static constexpr uint32_t FADE_PENDING = 1u; // flags in the fade texel's third channel
+static constexpr uint32_t FADE_TEXEL = 3; // the LOD fade (above), then the sub-cubes fading out
+static constexpr uint32_t FADE_TEXELS = 2;
+static constexpr uint32_t FADE_PENDING = 1u; // flags in the fade texel's second channel
 static constexpr uint32_t FADE_IN = 2u;
-static constexpr uint32_t FADE_OUT_SHIFT = 8; // the octants fading out, above the flags
 // Header texels the CPU rewrites (QuadPagePool::rt_set_header): from texel 1 (its z word and palette block kept) up to
 // the last fade texel.
 static constexpr uint32_t HEADER_WRITE_FIRST = 1;
@@ -141,36 +140,32 @@ static_assert(COVERAGE_TEXEL == 2, "encode_coverage writes texels 1 and 2");
 
 // A chunk's LOD fade (header texels 3..5, above): the default draws it (no fade); the emit pass writes FADE_PENDING.
 struct FadeHeader {
-    uint32_t in_ms = 0; // fade-in start (with FADE_IN)
-    uint32_t flags = 0; // FADE_PENDING | FADE_IN
-    uint32_t out_mask = 0; // the octants fading out (bit k: octant k, x | y << 1 | z << 2 of the chunk's halves)
-    uint16_t out_ms[Subcube::OCTANTS] = {}; // their fade-out starts, the clock's low 16 bits
+    uint16_t stamp = 0; // the fade's start (with FADE_IN or a sub-cube fading out)
+    uint16_t flags = 0; // FADE_PENDING | FADE_IN
+    uint64_t out_mask = 0; // the sub-cubes fading out (Subcube::bit; all: the chunk)
 
-    bool operator==(const FadeHeader &p_o) const {
-        return in_ms == p_o.in_ms && flags == p_o.flags && out_mask == p_o.out_mask && std::equal(out_ms, out_ms + Subcube::OCTANTS, p_o.out_ms);
-    }
-    bool drawn() const { return *this == FadeHeader(); }
+    bool operator==(const FadeHeader &p_o) const { return stamp == p_o.stamp && flags == p_o.flags && out_mask == p_o.out_mask; }
+    bool drawn() const { return flags == 0 && out_mask == 0; }
 };
 
-// Header texels 3..5 holding p_fade.
+// Header texels 3 and 4 holding p_fade.
 inline void encode_fade(uint16_t r_texels[FADE_TEXELS * TEXEL_CHANNELS], const FadeHeader &p_fade) {
-    r_texels[0] = uint16_t(p_fade.in_ms & 65535u);
-    r_texels[1] = uint16_t(p_fade.in_ms >> 16);
-    r_texels[2] = uint16_t(p_fade.flags | p_fade.out_mask << FADE_OUT_SHIFT);
+    r_texels[0] = p_fade.stamp;
+    r_texels[1] = p_fade.flags;
+    r_texels[2] = 0;
     r_texels[3] = 0;
-    for (uint32_t k = 0; k < Subcube::OCTANTS; k++) {
-        r_texels[TEXEL_CHANNELS + k] = p_fade.out_ms[k];
+    for (uint32_t i = 0; i < TEXEL_CHANNELS; i++) {
+        r_texels[TEXEL_CHANNELS + i] = uint16_t(p_fade.out_mask >> (16 * i));
     }
 }
 
 inline FadeHeader header_fade(const uint16_t *p_row) {
     const uint16_t *f = p_row + FADE_TEXEL * TEXEL_CHANNELS;
     FadeHeader h;
-    h.in_ms = uint32_t(f[0]) | uint32_t(f[1]) << 16;
-    h.flags = f[2] & ((1u << FADE_OUT_SHIFT) - 1);
-    h.out_mask = f[2] >> FADE_OUT_SHIFT;
-    for (uint32_t k = 0; k < Subcube::OCTANTS; k++) {
-        h.out_ms[k] = f[TEXEL_CHANNELS + k];
+    h.stamp = f[0];
+    h.flags = f[1];
+    for (uint32_t i = 0; i < TEXEL_CHANNELS; i++) {
+        h.out_mask |= uint64_t(f[TEXEL_CHANNELS + i]) << (16 * i);
     }
     return h;
 }
@@ -214,8 +209,8 @@ inline ov::str glsl_constants() {
     } constants[] = { { "QUAD_GROUP", QUAD_GROUP }, { "QUAD_INDEX_BITS", QUAD_INDEX_BITS }, { "HEADER_TEXELS", HEADER_TEXELS }, { "TEX_WIDTH", TEX_WIDTH },
         { "PAGE_COVERAGE_TEXEL", COVERAGE_TEXEL }, { "PAGE_COVERAGE_AXIS", Subcube::AXIS },
         { "PAGE_COVERAGE_FLAG", COVERAGE_FLAG }, { "PAGE_FADE_FLAG", FADE_FLAG }, { "PAGE_PALETTE_WORD_FLAGS", PALETTE_WORD_FLAGS },
-        { "PAGE_FADE_TEXEL", FADE_TEXEL }, { "PAGE_TEXEL_CHANNELS", TEXEL_CHANNELS }, { "PAGE_FADE_TEXELS", FADE_TEXELS }, { "PAGE_FADE_PENDING", FADE_PENDING },
-        { "PAGE_FADE_IN", FADE_IN }, { "PAGE_FADE_OUT_SHIFT", FADE_OUT_SHIFT }, { "PAGE_OCTANT_AXIS", Subcube::OCTANT_AXIS },
+        { "PAGE_FADE_TEXEL", FADE_TEXEL }, { "PAGE_FADE_PENDING", FADE_PENDING },
+        { "PAGE_FADE_IN", FADE_IN },
         { "PAGE_POS_BITS", POS_BITS }, { "PAGE_POS_MASK", POS_MASK }, { "PAGE_NORMAL_AXIS_BITS", NORMAL_AXIS_BITS },
         { "PAGE_NORMAL_AXIS_MAX", NORMAL_AXIS_MAX }, { "PAGE_NORMAL_BITS", NORMAL_BITS },
         { "PAGE_PALETTE_LANE_BITS", PALETTE_LANE_BITS }, { "PALETTE_TEX_WIDTH", PALETTE_TEX_WIDTH } };
@@ -315,38 +310,33 @@ float _page_fade_progress(uint dt, uint duration) {
 }
 
 // A quad's LOD fade at `now` ms on the fade clock over `duration` ms (0: off): x how far its chunk faded in (0 pending, 1
-// drawn), y how far it faded out with the octants of its corners (the least faded one: a quad across two octants stays
-// until both are gone). (1, 0): drawn whole. h1: header texel 1 of row `row`; first: the texel of its corner A;
-// corner_scale, skirt, dim: pos_scale, skirt_size and chunk_size - 2 skirt_size (named apart from the shaders' uniforms).
-// Reads the page through the shader's page_texel(ivec2), only on rows with PAGE_FADE_FLAG.
+// drawn), y how far it faded out (0 drawn, 1 gone): a quad fades out when each of its corners is in a sub-cube hidden
+// (texel 2) or fading out (texel 4), coverage's rule for hiding it. (1, 0): drawn whole. h1: header texel 1 of row `row`;
+// first: the texel of its corner A; corner_scale, skirt, dim: pos_scale, skirt_size and chunk_size - 2 skirt_size (named
+// apart from the shaders' uniforms). Reads the page through the shader's page_texel(ivec2), only on rows with
+// PAGE_FADE_FLAG.
 vec2 page_quad_fade(uvec4 h1, int row, int first, float corner_scale, int skirt, float dim, uint now, uint duration) {
     if (duration == 0u || (h1.w & (PAGE_FADE_FLAG >> 16u)) == 0u) {
         return vec2(1.0, 0.0);
     }
-    uvec4 f3 = page_texel(ivec2(int(PAGE_FADE_TEXEL), row));
-    uint flags = f3.z & ((1u << PAGE_FADE_OUT_SHIFT) - 1u);
-    if ((flags & PAGE_FADE_PENDING) != 0u) {
+    uvec4 f = page_texel(ivec2(int(PAGE_FADE_TEXEL), row));
+    if ((f.y & PAGE_FADE_PENDING) != 0u) {
         return vec2(0.0, 0.0);
     }
-    float fade_in = (flags & PAGE_FADE_IN) != 0u ? _page_fade_progress(now - (f3.x | (f3.y << 16u)), duration) : 1.0;
-    uint out_mask = f3.z >> PAGE_FADE_OUT_SHIFT;
-    if (out_mask == 0u) {
+    float progress = _page_fade_progress((now - f.x) & 65535u, duration);
+    float fade_in = (f.y & PAGE_FADE_IN) != 0u ? progress : 1.0;
+    uvec4 out_mask = page_texel(ivec2(int(PAGE_FADE_TEXEL) + 1, row));
+    if (out_mask == uvec4(0u)) {
         return vec2(fade_in, 0.0);
     }
-    float fade_out = 1.0;
+    uvec4 hidden = page_texel(ivec2(int(PAGE_COVERAGE_TEXEL), row));
     for (int k = 0; k < 4; k++) {
-        vec3 local = page_decode_local(page_texel(ivec2(first + k, row)), corner_scale);
-        // The octant from the coverage sub-cube (Subcube::octant_of_bit's mapping, the CPU's).
-        uvec3 s = page_corner_subcube(local, skirt, dim) / uvec3(PAGE_OCTANT_AXIS);
-        uint octant = s.x | (s.y << 1u) | (s.z << 2u);
-        float o = 0.0;
-        if (((out_mask >> octant) & 1u) != 0u) {
-            uvec4 t = page_texel(ivec2(int(PAGE_FADE_TEXEL + 1u + octant / PAGE_TEXEL_CHANNELS), row));
-            o = _page_fade_progress((now - t[octant % PAGE_TEXEL_CHANNELS]) & 65535u, duration);
+        uvec3 s = page_corner_subcube(page_decode_local(page_texel(ivec2(first + k, row)), corner_scale), skirt, dim);
+        if (!page_subcube_hidden(out_mask, s) && !page_subcube_hidden(hidden, s)) {
+            return vec2(fade_in, 0.0);
         }
-        fade_out = min(fade_out, o);
     }
-    return vec2(fade_in, fade_out);
+    return vec2(fade_in, progress);
 }
 
 // Whether a fragment at pixel `pixel` is drawn at fade progress f (page_quad_fade): a fixed 4x4 Bayer threshold (time-invariant,
@@ -403,10 +393,8 @@ void store_group_header(uint group, ivec3 chunk, uint palette_block) {
     uint b = palette_block | PAGE_FADE_FLAG;
     imageStore(staging, ivec2(1, group), uvec4(c.z & 65535u, c.z >> 16u, b & 65535u, b >> 16u));
     imageStore(staging, ivec2(PAGE_COVERAGE_TEXEL, group), uvec4(0u)); // nothing hidden
-    imageStore(staging, ivec2(PAGE_FADE_TEXEL, group), uvec4(0u, 0u, PAGE_FADE_PENDING, 0u));
-    for (uint t = 1u; t < PAGE_FADE_TEXELS; t++) {
-        imageStore(staging, ivec2(PAGE_FADE_TEXEL + t, group), uvec4(0u));
-    }
+    imageStore(staging, ivec2(PAGE_FADE_TEXEL, group), uvec4(0u, PAGE_FADE_PENDING, 0u, 0u));
+    imageStore(staging, ivec2(PAGE_FADE_TEXEL + 1u, group), uvec4(0u)); // nothing fading out
 }
 
 )glsl";

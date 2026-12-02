@@ -17,6 +17,7 @@ var yaw: float = 0.0
 var marks_dir := "user://marks"
 var mark_index := 0
 var pending_audit := {}  # the mark waiting for its discovery audit report
+var recorder: Node = null  # R: debug/frame_recorder.gd
 var clip_terrain: Node = null  # the clip planes follow the altitude (Presets.clip_planes)
 var base_near := 0.05
 
@@ -312,6 +313,14 @@ func _input(event: InputEvent) -> void:
 
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_H:
 		_mark("hole", true)
+
+	# R records the viewport, frame by frame, to <marks dir>/rec_NNN (debug/frame_recorder.gd): for what flickers.
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_R:
+		if not recorder:
+			recorder = preload("res://debug/frame_recorder.gd").new()
+			add_child(recorder)
+			recorder.setup(marks_dir, self, camera, _terrain())
+		recorder.toggle()
 
 	# F5 saves the live instance edits (the digs) as user://<world>.edits.json: a world file's "edits" key loads them.
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F5:

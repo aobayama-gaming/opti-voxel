@@ -37,7 +37,7 @@ uniform sampler2D material_tex : filter_nearest, repeat_disable;
 // 0 shaded, 1 normals, 2 lod, 3 page, 4 shaded + quad wireframe, 5 chunk hash,
 // 6 group (INSTANCE_ID), 7 quad index within the group (VERTEX_ID / 4), 8 faceted, 9 material, 10 / 11 bark seam
 // probe (bench.gd --probe), 12 biome (the materials' debug colours), 13 coverage (the quads a stalled chunk hides are
-// drawn magenta, those it still draws orange), 14 LOD fade (chunks fading in cyan, octants fading out magenta)
+// drawn magenta, those it still draws orange), 14 LOD fade (chunks fading in cyan, fading out magenta)
 uniform int debug_view = 0;
 uniform float voxel_size = 0.5;
 // The slope colours, the heights and the contour lines read the base's up and altitude (base_up, base_altitude:
