@@ -682,7 +682,7 @@ void GPUDirectMesher::process_queue() {
     _update_dirty_bounds();
     // Before acquiring pages too: a kill must not land on a page reused by this frame's batches.
     _flush_kills();
-    _flush_headers();
+    flush_headers();
 
     // Batches of one frame share the scratch buffers, the staging texture and the status buffer: the
     // render graph orders them like batches of consecutive frames (each readback copies its own data
@@ -1135,7 +1135,7 @@ void GPUDirectMesher::_rt_set_header(const std::vector<QuadPagePool::HeaderWrite
     pool->rt_set_header(p_writes);
 }
 
-void GPUDirectMesher::_flush_headers() {
+void GPUDirectMesher::flush_headers() {
     if (pending_headers.empty()) {
         return;
     }

@@ -112,6 +112,10 @@ public:
     // r_state.loaded_chunk, so call it after the frame's chunk destruction (to_destroy_chunk holds
     // copies) and not while something holds page ranges (the auditor).
     void compact(VoxelState &r_state);
+    // Sends the header writes recorded since (VoxelState::push_coverage) to the GPU. Call in the same frame as the push:
+    // the kills of a re-meshed chunk's old rows go out with compaction, and its new rows (pending with the fade on) must
+    // be drawn from the same frame, or the chunk is missing for one.
+    void flush_headers();
 
     void release_chunk(const ChunkOutput &p_chunk) override;
     void set_header(const ChunkOutput &p_chunk, uint64_t p_hidden, const PageFormat::FadeHeader &p_fade) override;
@@ -199,7 +203,7 @@ private:
     // Kills collected during the frame, flushed to the device's thread once.
     std::vector<int> pending_kill_pages;
     std::vector<int64_t> pending_kill_ranges; // offset, count pairs (quads)
-    // Header writes (hidden sub-cubes and LOD fade) since the last _flush_headers (QuadPagePool::rt_set_header).
+    // Header writes (hidden sub-cubes and LOD fade) since the last flush_headers (QuadPagePool::rt_set_header).
     std::vector<QuadPagePool::HeaderWrite> pending_headers;
 
     std::mutex mutex; // guards `completed`, `audit_completed`, `measured_batches` and the device-thread timing stats
@@ -320,7 +324,6 @@ private:
             const ov::HashMap<ChunkId, uint64_t, Vector3i64Hasher> &p_bounds);
     bool _dispatch_audit_batch();
     void _flush_kills();
-    void _flush_headers();
     bool _compact_pages(const std::vector<int> &p_pages, VoxelState &r_state);
     void _update_dirty_bounds();
     RenderBox _chunk_aabb(const ChunkId &p_chunk) const;

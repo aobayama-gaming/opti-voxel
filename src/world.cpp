@@ -419,6 +419,7 @@ void World::frame(const Float3 *p_camera_pos, const Float3 *p_camera_forward, do
         const uint32_t fade_now = uint32_t((now_usec() - start_usec) / 1000);
         destroy_dirty = state.update_fade(fade_now) || destroy_dirty;
         state.push_coverage();
+        direct_mesher->flush_headers(); // this frame: a re-meshed chunk's old rows were killed with compaction
         hosts.pages->set_fade(fade_now, state.fade_ms);
     }
 
