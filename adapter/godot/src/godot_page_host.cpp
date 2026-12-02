@@ -265,6 +265,10 @@ void fragment() {
         }
         float haze = 1.0 - air.a;
         FOG = vec4(air.rgb * atmo_sun_light / max(haze, 1e-4), haze);
+    } else {
+        // A shader that writes FOG on some paths leaves it undefined on the others (the surface came out black: every
+        // debug view, the shaded view without an atmosphere): no haze.
+        FOG = vec4(0.0);
     }
 }
 
