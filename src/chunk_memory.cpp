@@ -212,22 +212,42 @@ void VoxelState::destroy_marked() {
     to_destroy_chunk.clear();
 }
 
-int VoxelState::drawn_lod_at(const ChunkId &p_point, int p_below) const {
-    for (int lod = 0; lod < std::min(p_below, loaded_chunk.max_lod); lod++) {
-        const ChunkId id = ChunkBorders::chunk_at_lod(p_point, lod);
-        if (!loaded_chunk.has(id)) {
-            continue;
+VoxelState::DrawnState VoxelState::_drawn_state(const ChunkId &p_loaded) const {
+    const ChunkFade *fade = fades.getptr(p_loaded);
+    return DrawnState{ hidden_mask(p_loaded), !(fade && (fade->flags & PageFormat::FADE_PENDING) != 0) };
+}
+
+bool VoxelState::_draws_at(const ChunkId &p_point, int p_lod) const {
+    const ChunkId id = ChunkBorders::chunk_at_lod(p_point, p_lod);
+    if (!loaded_chunk.has(id)) {
+        return false;
+    }
+    const ChunkFade *fade = fades.getptr(id);
+    if (fade && (fade->flags & PageFormat::FADE_PENDING) != 0) {
+        return false; // not drawn yet: what it replaces still draws there
+    }
+    return p_lod < int(Subcube::AXIS_BITS) - 1 || (hidden_mask(id) & ChunkMath::subcube_bits(id, p_point)) == 0;
+}
+
+int VoxelState::drawn_lod_at(const ChunkId &p_point) const {
+    for (int lod = 0; lod < loaded_chunk.max_lod; lod++) {
+        if (_draws_at(p_point, lod)) {
+            return lod;
         }
-        const ChunkFade *fade = fades.getptr(id);
-        if (fade && (fade->flags & PageFormat::FADE_PENDING) != 0) {
-            continue; // not drawn yet: what it replaces still draws there
-        }
-        if (lod >= int(Subcube::AXIS_BITS) - 1 && (hidden_mask(id) & ChunkMath::subcube_bits(id, p_point)) != 0) {
-            continue;
-        }
-        return lod;
     }
     return -1;
+}
+
+bool VoxelState::drawn_lod_is(const ChunkId &p_point, int p_lod) const {
+    if (p_lod >= loaded_chunk.max_lod || !_draws_at(p_point, p_lod)) {
+        return false; // the common case (the same LOD across): one lookup
+    }
+    for (int lod = 0; lod < p_lod; lod++) {
+        if (_draws_at(p_point, lod)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void VoxelState::_update_borders() {
@@ -241,10 +261,11 @@ void VoxelState::_update_borders() {
         if (loaded_chunk.has(p_id)) {
             near.insert(p_id);
         }
-        if (const int lod = ChunkMath::get_lod(p_id); lod > 0) {
-            const int64_t q = int64_t(1) << (lod - 1);
+        const int own = ChunkMath::get_lod(p_id);
+        if (own > 0) {
+            const int64_t h = int64_t(1) << (own - 1);
             for (int i = 0; i < 8; i++) {
-                const ChunkId child = p_id + ChunkId((i & 1) ? q : -q, (i & 2) ? q : -q, (i & 4) ? q : -q);
+                const ChunkId child = p_id + ChunkId((i & 1) ? h : -h, (i & 2) ? h : -h, (i & 4) ? h : -h);
                 if (loaded_chunk.has(child)) {
                     near.insert(child);
                 }
@@ -254,9 +275,10 @@ void VoxelState::_update_borders() {
             for (int side = -1; side <= 1; side += 2) {
                 ChunkId probes[ChunkBorders::PROBES];
                 ChunkBorders::face_probes(p_id, axis, side, probes);
-                for (const ChunkId &p : probes) {
-                    for (int lod = 0; lod < loaded_chunk.max_lod; lod++) {
-                        const ChunkId c = ChunkBorders::chunk_at_lod(p, lod);
+                // Finer by one, the 4 probes are 4 chunks; from this LOD up they are all in the same one.
+                for (uint32_t q = 0; q < ChunkBorders::PROBES; q++) {
+                    for (int lod = std::max(own - 1, 0); lod < (q == 0 ? loaded_chunk.max_lod : std::min(own, loaded_chunk.max_lod)); lod++) {
+                        const ChunkId c = ChunkBorders::chunk_at_lod(probes[q], lod);
                         if (loaded_chunk.has(c)) {
                             near.insert(c);
                         }
@@ -266,16 +288,25 @@ void VoxelState::_update_borders() {
         }
     };
     for (const ChunkId &id : coverage_changed) {
+        if (!loaded_chunk.has(id)) {
+            continue; // dying: border_gone has it
+        }
+        const DrawnState now = _drawn_state(id);
+        if (const DrawnState *seen = border_seen.getptr(id); seen && *seen == now) {
+            continue;
+        }
+        border_seen[id] = now;
         gather(id);
     }
     for (const ChunkId &id : border_gone) {
+        border_seen.erase(id);
         gather(id);
     }
     border_gone.clear();
     for (const ChunkId &id : near) {
-        // Only whether a face's probes are all at lod + 1 counts: nothing coarser is looked for.
-        const int below = ChunkMath::get_lod(id) + 2;
-        const uint16_t b = ChunkBorders::compute(id, [this, below](const ChunkId &p) { return drawn_lod_at(p, below); });
+        // Only whether a face's probes are all at lod + 1 counts: -1 stands for anything else.
+        const int coarser = ChunkMath::get_lod(id) + 1;
+        const uint16_t b = ChunkBorders::compute(id, [this, coarser](const ChunkId &p) { return drawn_lod_is(p, coarser) ? coarser : -1; });
         const uint16_t *old = borders.getptr(id);
         if ((old ? *old : 0) == b) {
             continue;
@@ -619,6 +650,7 @@ void VoxelState::clear() {
     fade_paired.clear();
     fade_retry.clear();
     borders.clear();
+    border_seen.clear();
     border_gone.clear();
     set_max_lod(max_lod);
 }

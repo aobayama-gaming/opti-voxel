@@ -5,7 +5,6 @@
 #include "lod_structures.hpp"
 #include "ov/clock.hpp"
 
-#include <climits>
 #include <memory>
 
 // A stalled chunk: the dirty chunks that have it as nearest loaded ancestor (split rule: it stays), in total and
@@ -159,8 +158,10 @@ struct VoxelState {
     FadeAudit audit_fade(int p_max_examples = 0) const;
 
     // The LOD of the finest loaded chunk drawing the LOD0 point p_point (not pending, its sub-cube there not hidden),
-    // -1 if none (or none finer than p_below): what ChunkBorders probes.
-    int drawn_lod_at(const ChunkId &p_point, int p_below = INT_MAX) const;
+    // -1 if none: what ChunkBorders probes.
+    int drawn_lod_at(const ChunkId &p_point) const;
+    // drawn_lod_at(p_point) == p_lod, looking at p_lod first (usually not drawn there: one lookup).
+    bool drawn_lod_is(const ChunkId &p_point, int p_lod) const;
 
     // Frees the dying chunks at once (World::stop, with the loaded ones).
     void free_dying();
@@ -193,6 +194,17 @@ private:
     std::vector<ChunkId> fade_retry;
     // Chunks destroyed since push_coverage: their neighbours' borders change.
     std::vector<ChunkId> border_gone;
+    // Per loaded chunk, what drawn_lod_at last saw of it (drawn or pending, its hidden sub-cubes): a header change that
+    // leaves it alone (a fade stamp, a re-mesh) moves no border, so _update_borders skips it.
+    struct DrawnState {
+        uint64_t hidden = 0;
+        bool drawn = false;
+        bool operator==(const DrawnState &p_o) const { return hidden == p_o.hidden && drawn == p_o.drawn; }
+    };
+    ov::HashMap<ChunkId, DrawnState, Vector3i64Hasher> border_seen;
+    DrawnState _drawn_state(const ChunkId &p_loaded) const;
+    // The LOD-p_lod chunk holding p_point is loaded and draws there (not pending, its sub-cube not hidden).
+    bool _draws_at(const ChunkId &p_point, int p_lod) const;
     // What the rule hides of a loaded chunk now: its stall's covered sub-cubes; none back in the scan; leaving and no
     // longer stalled (about to die), what it hides already.
     uint64_t _fade_target(const ChunkId &p_loaded, const ChunkFade &p_fade) const;
