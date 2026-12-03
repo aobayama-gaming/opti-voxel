@@ -91,7 +91,6 @@ private:
     WeatherGrid cells;
     WeatherSim::Params params;
     BaseSurface base;
-    double voxel_m = 1.0;
     ForcingFn forcing;
     int forcing_level = 0;
     std::unique_ptr<WeatherSim> sim; // the worker's
