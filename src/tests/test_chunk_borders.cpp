@@ -3,6 +3,9 @@
 #include "chunk_borders.hpp"
 #include "lod_structures.hpp"
 
+#include <set>
+#include <tuple>
+
 namespace {
 
 // The LOD of the finest chunk of p_drawn holding the LOD0 point, -1 if none.
@@ -15,7 +18,7 @@ int drawn_lod(const LODHashSet &p_drawn, const ChunkId &p_point) {
     return -1;
 }
 
-uint16_t borders(const LODHashSet &p_drawn, const ChunkId &p_chunk) {
+uint64_t borders(const LODHashSet &p_drawn, const ChunkId &p_chunk) {
     return ChunkBorders::compute(p_chunk, [&](const ChunkId &p) { return drawn_lod(p_drawn, p); });
 }
 
@@ -26,40 +29,52 @@ ChunkId cell(int p_lod, int64_t p_x, int64_t p_y, int64_t p_z) {
     return ChunkId(p_x * span + half, p_y * span + half, p_z * span + half);
 }
 
-bool coarser(uint16_t p_borders, int p_axis, int p_side) {
-    return ChunkBorders::coarser(p_borders, ChunkBorders::face(p_axis, p_side));
+uint64_t bit(int p_i, int p_j, int p_k) {
+    return uint64_t(1) << ChunkBorders::cell(p_i, p_j, p_k);
+}
+
+// The 4 cells of face (p_axis, p_side): index -1 or 2 on the axis, 0 or 1 on the others.
+uint64_t face(int p_axis, int p_side) {
+    uint64_t m = 0;
+    for (int a = 0; a <= 1; a++) {
+        for (int b = 0; b <= 1; b++) {
+            int c[3];
+            c[p_axis] = p_side < 0 ? -1 : 2;
+            c[(p_axis + 1) % 3] = a;
+            c[(p_axis + 2) % 3] = b;
+            m |= bit(c[0], c[1], c[2]);
+        }
+    }
+    return m;
+}
+
+// A cell index's neighbour along an axis: -1, the chunk (0) or +1.
+int64_t side_of(int p_i) {
+    return p_i < 0 ? -1 : (p_i > 1 ? 1 : 0);
 }
 
 } // namespace
 
-TEST_CASE("Chunk borders: each probe lies just past its face, one per quadrant, in the 4 finer neighbours") {
+TEST_CASE("Chunk borders: each shell probe is a LOD0 chunk in its neighbour and its own half-chunk cell") {
     for (int lod = 1; lod <= 3; lod++) {
         const ChunkId c = cell(lod, 2, -3, 5);
-        for (int axis = 0; axis < 3; axis++) {
-            for (int side = -1; side <= 1; side += 2) {
-                ChunkId probes[ChunkBorders::PROBES];
-                ChunkBorders::face_probes(c, axis, side, probes);
-                const ChunkId neighbour = c + [&] {
-                    ChunkId d(0, 0, 0);
-                    d[axis] = side * (int64_t(2) << lod);
-                    return d;
-                }();
-                LODHashSet finer;
-                for (uint32_t q = 0; q < ChunkBorders::PROBES; q++) {
-                    CHECK(ChunkBorders::chunk_at_lod(probes[q], lod) == neighbour); // in the neighbour
-                    CHECK(ChunkBorders::chunk_at_lod(probes[q], 0) == probes[q]); // a LOD0 chunk
-                    const ChunkId f = ChunkBorders::chunk_at_lod(probes[q], lod - 1);
-                    // On the face: the finer chunk touches the shared plane.
-                    CHECK(std::abs(f[axis] - c[axis]) == (int64_t(1) << lod) + (int64_t(1) << (lod - 1)));
-                    finer.insert(f);
-                }
-                CHECK(finer.size() == ChunkBorders::PROBES);
-            }
-        }
+        const int64_t span = int64_t(2) << lod;
+        std::set<std::tuple<int64_t, int64_t, int64_t>> halves;
+        int shell = 0;
+        ChunkBorders::for_shell([&](int i, int j, int k) {
+            shell++;
+            const ChunkId p = ChunkBorders::probe(c, i, j, k);
+            CHECK(ChunkBorders::chunk_at_lod(p, 0) == p); // a LOD0 chunk
+            CHECK(ChunkBorders::chunk_at_lod(p, lod) == c + ChunkId(side_of(i) * span, side_of(j) * span, side_of(k) * span));
+            const ChunkId h = ChunkBorders::chunk_at_lod(p, lod - 1);
+            halves.insert({ h.x, h.y, h.z });
+        });
+        CHECK(shell == int(ChunkBorders::CELLS) - 8);
+        CHECK(halves.size() == size_t(shell)); // one finer chunk per cell
     }
 }
 
-TEST_CASE("Chunk borders: same LOD, coarser, finer, nothing, a 2-LOD jump and a face half split") {
+TEST_CASE("Chunk borders: faces with the same LOD, finer, coarser, nothing and two LODs coarser") {
     const int L = 2;
     const ChunkId c = cell(L, 0, 0, 0);
     LODHashSet drawn;
@@ -73,39 +88,51 @@ TEST_CASE("Chunk borders: same LOD, coarser, finer, nothing, a 2-LOD jump and a 
     drawn.insert(cell(L + 1, 0, -1, 0)); // -y: the coarser chunk holding the neighbour
     // +y: nothing; -z: two LODs coarser
     drawn.insert(cell(L + 2, 0, 0, -1));
-    // +z: the neighbour's 4 face children, half of them split further (the probes disagree)
-    const ChunkId pz = cell(L, 0, 0, 1);
-    for (int i = 0; i < 8; i++) {
-        const ChunkId child = pz + ChunkId((i & 1) ? 2 : -2, (i & 2) ? 2 : -2, (i & 4) ? 2 : -2);
-        if ((i & 1) && !(i & 4)) {
-            for (int j = 0; j < 8; j++) {
-                drawn.insert(child + ChunkId((j & 1) ? 1 : -1, (j & 2) ? 1 : -1, (j & 4) ? 1 : -1));
-            }
-        } else {
-            drawn.insert(child);
-        }
-    }
-    const uint16_t b = borders(drawn, c);
-    CHECK(!coarser(b, 0, -1));
-    CHECK(!coarser(b, 0, 1));
-    CHECK(coarser(b, 1, -1));
-    CHECK(!coarser(b, 1, 1));
-    CHECK(!coarser(b, 2, -1));
-    CHECK(!coarser(b, 2, 1));
+    const uint64_t b = borders(drawn, c);
+    CHECK((b & face(0, -1)) == 0);
+    CHECK((b & face(0, 1)) == 0);
+    CHECK((b & face(1, -1)) == face(1, -1));
+    CHECK((b & face(1, 1)) == 0);
+    CHECK((b & face(2, -1)) == 0);
+    CHECK((b & face(2, 1)) == 0);
+    // The -y coarser chunk spans x 0..2 chunks and z 0..2 chunks: it also holds the +x and +z edges below c.
+    CHECK((b & bit(2, -1, 0)) != 0);
+    CHECK((b & bit(0, -1, 2)) != 0);
+    CHECK((b & bit(-1, -1, 0)) == 0);
 
     // And from the other side: a finer chunk facing c sees it coarser, the same-LOD neighbour sees it the same.
     const ChunkId fine = px + ChunkId(-2, -2, -2);
-    CHECK(coarser(borders(drawn, fine), 0, -1));
-    CHECK(!coarser(borders(drawn, cell(L, -1, 0, 0)), 0, 1));
+    CHECK((borders(drawn, fine) & face(0, -1)) == face(0, -1));
+    CHECK((borders(drawn, cell(L, -1, 0, 0)) & face(0, 1)) == 0);
 }
 
-TEST_CASE("Chunk borders: at LOD 0 the four probes are the one neighbour") {
+TEST_CASE("Chunk borders: a coarser chunk across a corner only, and a face half coarser") {
+    const int L = 2;
+    const ChunkId c = cell(L, 0, 0, 0);
+    LODHashSet corner;
+    corner.insert(c);
+    corner.insert(cell(L + 1, -1, -1, -1)); // diagonal: touches c at its (-, -, -) corner
+    CHECK(borders(corner, c) == bit(-1, -1, -1));
+
+    // Across +x, the coarser chunk with the neighbour's low-y half drawn finer: only the high-y quarters blend.
+    LODHashSet half;
+    half.insert(c);
+    const ChunkId n = cell(L, 1, 0, 0);
+    half.insert(ChunkBorders::chunk_at_lod(n, L + 1));
+    const int64_t q = int64_t(1) << (L - 1);
+    half.insert(n + ChunkId(-q, -q, -q));
+    half.insert(n + ChunkId(-q, -q, q));
+    const uint64_t b = borders(half, c);
+    CHECK((b & face(0, 1)) == (bit(2, 1, 0) | bit(2, 1, 1)));
+}
+
+TEST_CASE("Chunk borders: at LOD 0 a neighbour is one cell per side") {
     const ChunkId c = cell(0, 4, 1, -2);
     LODHashSet drawn;
     drawn.insert(c);
     drawn.insert(cell(0, 5, 1, -2));
     drawn.insert(cell(1, 1, 0, -1)); // the LOD 1 chunk holding the -x neighbour (cell (3, 1, -2) at LOD 0), not c
-    const uint16_t b = borders(drawn, c);
-    CHECK(!coarser(b, 0, 1));
-    CHECK(coarser(b, 0, -1));
+    const uint64_t b = borders(drawn, c);
+    CHECK((b & face(0, 1)) == 0);
+    CHECK((b & face(0, -1)) == face(0, -1));
 }

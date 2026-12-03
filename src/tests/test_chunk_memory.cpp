@@ -434,7 +434,7 @@ struct Sim {
             check_rows(kv.first, kv.second);
             if (state.lod_blend) {
                 // The incremental borders, as the host was given them = a recompute from scratch.
-                const uint16_t full = ChunkBorders::compute(kv.first, [&](const ChunkId &p) { return state.drawn_lod_at(p); });
+                const uint64_t full = ChunkBorders::compute(kv.first, [&](const ChunkId &p) { return state.drawn_lod_at(p); });
                 const MockPages::Row *row = pages.rows.getptr(kv.second.quad_offset);
                 border_mismatches += row && row->fade.borders == full ? 0 : 1;
                 band_faces += full != 0 ? 1 : 0;
@@ -747,8 +747,14 @@ TEST_CASE("LOD blend: a chunk meshed again with the fade off gets its borders ba
     load_paged(state, pages, ids);
     update(state);
     state.push_coverage();
-    const ChunkId fine(6, 6, 6);
-    const uint16_t plus_x = uint16_t(1u << ChunkBorders::face(0, 1));
+    const ChunkId fine(6, 6, 6); // LOD 1, spans 4..8
+    // Past its +x face, the coarse chunk spans y and z 0..8: the cells of index -1, 0 and 1 there (2 is past it, empty).
+    uint64_t plus_x = 0;
+    for (int k = -1; k <= 1; k++) {
+        for (int j = -1; j <= 1; j++) {
+            plus_x |= uint64_t(1) << ChunkBorders::cell(2, j, k);
+        }
+    }
     const MockPages::Row *row = pages.rows.getptr(state.loaded_chunk[fine].quad_offset);
     CHECK((row && row->fade.borders == plus_x));
 

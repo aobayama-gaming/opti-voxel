@@ -5,23 +5,28 @@
 
 #include <cstdint>
 
-// Which of a drawn chunk's 6 faces have a chunk one LOD coarser across them, for the LOD blend (its normals turn into
-// the coarser chunk's toward those faces, docs/discovery-lod.md "LOD blend"): bit f set for face f, in the order (-x, +x,
-// -y, +y, -z, +z), in the row header (PageFormat::FadeHeader::borders). Unset: the same LOD, a finer one, nothing, a
-// jump of 2+ LODs, or a face whose probes disagree.
+// Where a drawn chunk has a chunk one LOD coarser around it, for the LOD blend (its normals turn into the coarser chunk's
+// toward there, docs/discovery-lod.md "LOD blend"), in the row header (PageFormat::FadeHeader::borders). The chunk's
+// neighbourhood is cut into half-chunk cells: SIDE cells per axis, indices -1 .. 2 (0 and 1 are the chunk's own halves,
+// -1 and 2 just past its low and high faces), so the shell holds every face by quarter, the 12 edges and the 8 corners.
+// Bit cell(i, j, k) is set when the chunk drawn at that cell's probe is exactly one LOD coarser; the chunk's own cells
+// are never set. A cell is a sub-cube of the coarser chunk (Subcube: 4 per axis), so one probe tells it.
 namespace ChunkBorders {
 
-static constexpr uint32_t FACES = 6;
-static constexpr uint32_t PROBES = 4; // per face: one in each quadrant, where the 4 finer neighbours would be
-static_assert(FACES <= 16, "the borders are one 16-bit header channel");
+static constexpr int SIDE = 4; // half-chunk cells per axis: -1, 0, 1, 2
+static constexpr uint32_t CELLS = SIDE * SIDE * SIDE;
+static_assert(CELLS <= 64, "the borders are one 64-bit header texel");
 
-// Face f = 2 * axis + (side > 0).
-constexpr uint32_t face(int p_axis, int p_side) {
-    return uint32_t(2 * p_axis + (p_side > 0 ? 1 : 0));
+constexpr uint32_t cell(int p_i, int p_j, int p_k) {
+    return uint32_t((p_i + 1) + SIDE * ((p_j + 1) + SIDE * (p_k + 1)));
 }
 
-constexpr bool coarser(uint16_t p_borders, uint32_t p_face) {
-    return ((p_borders >> p_face) & 1u) != 0;
+constexpr bool own_cell(int p_i, int p_j, int p_k) {
+    return p_i >= 0 && p_i <= 1 && p_j >= 0 && p_j <= 1 && p_k >= 0 && p_k <= 1;
+}
+
+constexpr bool coarser(uint64_t p_borders, uint32_t p_cell) {
+    return ((p_borders >> p_cell) & 1u) != 0;
 }
 
 // The LOD-p_lod chunk holding the LOD0 chunk p_point (odd coordinates).
@@ -31,43 +36,51 @@ inline ChunkId chunk_at_lod(const ChunkId &p_point, int p_lod) {
     return ChunkId(centre(p_point.x), centre(p_point.y), centre(p_point.z));
 }
 
-// The LOD0 chunks just past face (p_axis, p_side) of p_chunk, one per quadrant of the face.
-inline void face_probes(const ChunkId &p_chunk, int p_axis, int p_side, ChunkId r_probes[PROBES]) {
+// The LOD0 chunk probing cell (i, j, k) of p_chunk: just past a face for -1 / 2, in the low / high half for 0 / 1 (at LOD 0
+// both halves are the chunk itself).
+inline ChunkId probe(const ChunkId &p_chunk, int p_i, int p_j, int p_k) {
     const int lod = ChunkMath::get_lod(p_chunk);
     const int64_t half = int64_t(1) << lod;
-    // The LOD0 chunk in the low and the high half of the chunk along an axis (the same one at LOD 0).
-    auto low = [&](int64_t c) { return lod == 0 ? c : c - half + 1; };
-    auto high = [&](int64_t c) { return lod == 0 ? c : c + 1; };
-    const int a1 = (p_axis + 1) % 3;
-    const int a2 = (p_axis + 2) % 3;
-    for (uint32_t q = 0; q < PROBES; q++) {
-        ChunkId p = p_chunk;
-        p[p_axis] = p_chunk[p_axis] + p_side * (half + 1);
-        p[a1] = (q & 1) ? high(p_chunk[a1]) : low(p_chunk[a1]);
-        p[a2] = (q & 2) ? high(p_chunk[a2]) : low(p_chunk[a2]);
-        r_probes[q] = p;
-    }
+    auto along = [&](int64_t c, int i) -> int64_t {
+        switch (i) {
+            case -1:
+                return lod == 0 ? c - 2 : c - half - 1;
+            case 0:
+                return lod == 0 ? c : c - half + 1;
+            case 1:
+                return lod == 0 ? c : c + 1;
+            default:
+                return lod == 0 ? c + 2 : c + half + 1;
+        }
+    };
+    return ChunkId(along(p_chunk.x, p_i), along(p_chunk.y, p_j), along(p_chunk.z, p_k));
 }
 
-// The 6 faces' codes of p_chunk. p_drawn_lod(LOD0 point) is the LOD of the chunk drawn there (the finest), -1 if none.
-template <typename DrawnLod>
-uint16_t compute(const ChunkId &p_chunk, DrawnLod &&p_drawn_lod) {
-    const int lod = ChunkMath::get_lod(p_chunk);
-    uint16_t borders = 0;
-    for (int axis = 0; axis < 3; axis++) {
-        for (int side = -1; side <= 1; side += 2) {
-            ChunkId probes[PROBES];
-            face_probes(p_chunk, axis, side, probes);
-            const int first = p_drawn_lod(probes[0]);
-            bool agree = first >= 0;
-            for (uint32_t q = 1; q < PROBES && agree; q++) {
-                agree = p_drawn_lod(probes[q]) == first;
-            }
-            if (agree && first == lod + 1) {
-                borders |= uint16_t(1u << face(axis, side));
+// Calls p_fn(i, j, k) for each of the shell's cells.
+template <typename Fn>
+void for_shell(Fn &&p_fn) {
+    for (int k = -1; k < SIDE - 1; k++) {
+        for (int j = -1; j < SIDE - 1; j++) {
+            for (int i = -1; i < SIDE - 1; i++) {
+                if (!own_cell(i, j, k)) {
+                    p_fn(i, j, k);
+                }
             }
         }
     }
+}
+
+// p_chunk's borders. p_drawn_lod(LOD0 point) is the LOD of the chunk drawn there (the finest), -1 if none; only whether it
+// is lod + 1 counts.
+template <typename DrawnLod>
+uint64_t compute(const ChunkId &p_chunk, DrawnLod &&p_drawn_lod) {
+    const int coarse = ChunkMath::get_lod(p_chunk) + 1;
+    uint64_t borders = 0;
+    for_shell([&](int i, int j, int k) {
+        if (p_drawn_lod(probe(p_chunk, i, j, k)) == coarse) {
+            borders |= uint64_t(1) << cell(i, j, k);
+        }
+    });
     return borders;
 }
 

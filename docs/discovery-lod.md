@@ -151,9 +151,13 @@ Which chunks are scanned, loaded and dropped. Run `tools/discovery_audit.sh` aft
   no line. What showed it was never the geometry (the skirt seals it) but the lighting: each LOD shades with its own
   normals (a low sun's `dot(N, L)` and the ground colour by slope both read them), so the two sides of a border were
   lit apart.
-  - The borders: which of each drawn chunk's 6 faces have a chunk one LOD coarser across, a bit per face in header
-    texel 3's z (`ChunkBorders`; `VoxelState::_update_borders`, incremental, a doctest checks it against a recompute).
-    Only rows with such a face carry the fade flag for it, so the others skip the header fetches.
+  - The borders: where around each drawn chunk a chunk one LOD coarser is drawn. The neighbourhood is cut into
+    half-chunk cells, 4 per axis (indices -1 .. 2; 0 and 1 the chunk's own halves): the 56 shell cells are every face
+    by quarter, the 12 edges and the 8 corners, one probe each (a cell is a sub-cube of a coarser chunk, so one probe
+    tells it). A bit per cell, 64 bits in header texel 5 (`ChunkBorders`; `VoxelState::_update_borders`, incremental,
+    a doctest checks it against a recompute). Faces alone missed a coarser chunk across an edge or a corner (a hole at
+    the corners of a finer region) and dropped a face whose quarters disagreed (a neighbour partly split). Only rows
+    with a bit set carry the fade flag for it, so the others skip the header fetches.
     They depend on the neighbours, so they live in the header, rewritten like the coverage: a neighbour changing LOD
     never remeshes a chunk.
   - The coarse normals: what depends on the chunk alone is in its mesh. The cascade's level 1 (the LOD above the
@@ -167,10 +171,12 @@ Which chunks are scanned, loaded and dropped. Run `tools/discovery_audit.sh` aft
     over to moment blobs between L and L + 1, the coarse side's blobs are not in the fine list (a record's drop LOD isn't
     on the GPU: that would need it in DefRecord). Intermediate channels at L + 1 would cost
     nothing but are not the coarse chunk's surface (its finish, the biome blend, hasn't run), so they would not match.
-  - The page shaders (`page_blend_normal`, shared GLSL, Godot and Dawn) mix the corner's normal toward its coarse one
-    by a weight of 1 on a face with a coarser chunk across down to 0 at N cells inside (`chunk_face_distance` on the
-    compute side); the coarse texel is fetched only where the weight is > 0. A finer neighbour keeps its own: the fine
+  - The page shaders (`page_blend_weight` / `page_blend_normal`, shared GLSL, Godot and Dawn) mix the corner's normal
+    toward its coarse one by a weight of 1 at a coarser cell down to 0 at N cells from the nearest one (euclidean, so
+    edges and corners round off); a cell is outside the chunk, so the weight is > 0 only within N of a face, where the
+    compute side stored coarse normals (`chunk_face_distance`). The coarse texel is fetched only where the weight is
+    > 0. Debug view 15 shows the weight (red; yellow: a weight with no coarse normal, a bug). A finer neighbour keeps its own: the fine
     side does the blending.
-  - Cost: page rows are 325 texels instead of 261 (+25% page memory, whether the blend is on or not), a batch buffer of
+  - Cost: page rows are 326 texels instead of 261 (+25% page memory, whether the blend is on or not), a batch buffer of
     4 B per sample while on, and level 1's extra finish + fold on ~90% of its points (the strip is 3D: N + 2 cells
     from 6 faces covers most of a 32^3 box). Measured in the PR that added it (A/B on forest5cm and the climate world).

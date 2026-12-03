@@ -271,21 +271,18 @@ void VoxelState::_update_borders() {
                 }
             }
         }
-        for (int axis = 0; axis < 3; axis++) {
-            for (int side = -1; side <= 1; side += 2) {
-                ChunkId probes[ChunkBorders::PROBES];
-                ChunkBorders::face_probes(p_id, axis, side, probes);
-                // Finer by one, the 4 probes are 4 chunks; from this LOD up they are all in the same one.
-                for (uint32_t q = 0; q < ChunkBorders::PROBES; q++) {
-                    for (int lod = std::max(own - 1, 0); lod < (q == 0 ? loaded_chunk.max_lod : std::min(own, loaded_chunk.max_lod)); lod++) {
-                        const ChunkId c = ChunkBorders::chunk_at_lod(probes[q], lod);
-                        if (loaded_chunk.has(c)) {
-                            near.insert(c);
-                        }
-                    }
+        // One LOD finer, each shell cell is its own chunk; from this LOD up, the cells of one neighbour are all in the same
+        // one: its cell with no index 1 stands for them.
+        ChunkBorders::for_shell([&](int i, int j, int k) {
+            const bool whole = i != 1 && j != 1 && k != 1;
+            const ChunkId p = ChunkBorders::probe(p_id, i, j, k);
+            for (int lod = std::max(own - 1, 0); lod < (whole ? loaded_chunk.max_lod : std::min(own, loaded_chunk.max_lod)); lod++) {
+                const ChunkId c = ChunkBorders::chunk_at_lod(p, lod);
+                if (loaded_chunk.has(c)) {
+                    near.insert(c);
                 }
             }
-        }
+        });
     };
     for (const ChunkId &id : coverage_changed) {
         if (!loaded_chunk.has(id)) {
@@ -306,8 +303,8 @@ void VoxelState::_update_borders() {
     for (const ChunkId &id : near) {
         // Only whether a face's probes are all at lod + 1 counts: -1 stands for anything else.
         const int coarser = ChunkMath::get_lod(id) + 1;
-        const uint16_t b = ChunkBorders::compute(id, [this, coarser](const ChunkId &p) { return drawn_lod_is(p, coarser) ? coarser : -1; });
-        const uint16_t *old = borders.getptr(id);
+        const uint64_t b = ChunkBorders::compute(id, [this, coarser](const ChunkId &p) { return drawn_lod_is(p, coarser) ? coarser : -1; });
+        const uint64_t *old = borders.getptr(id);
         if ((old ? *old : 0) == b) {
             continue;
         }
@@ -465,7 +462,7 @@ VoxelState::FadeAudit VoxelState::audit_fade(int p_max_examples) const {
 PageFormat::FadeHeader VoxelState::fade_header(const ChunkId &p_chunk) const {
     const ChunkFade *fade = fades.getptr(p_chunk);
     PageFormat::FadeHeader h;
-    if (const uint16_t *b = borders.getptr(p_chunk)) {
+    if (const uint64_t *b = borders.getptr(p_chunk)) {
         h.borders = *b;
     }
     if (fade && (fade->flags != 0 || fade->out_mask != 0)) {

@@ -72,11 +72,11 @@ struct VoxelState {
     // Destroyed by the rule (out of the loaded set) but still drawn: they fade out whole, then are freed.
     ChunkHashMap dying;
 
-    // LOD blend: false off. Otherwise each drawn chunk's header says which of its faces have a coarser chunk across them
+    // LOD blend: false off. Otherwise each drawn chunk's header says which cells around it have a coarser chunk drawn
     // (ChunkBorders), for the page shader's normal blend.
     bool lod_blend = false;
     // The loaded chunks' borders (0s left out).
-    ov::HashMap<ChunkId, uint16_t, Vector3i64Hasher> borders;
+    ov::HashMap<ChunkId, uint64_t, Vector3i64Hasher> borders;
 
     // The caller's frame counter (VoxelTerrain::_process), for the hand-off latency.
     uint64_t frame = 0;

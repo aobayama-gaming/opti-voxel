@@ -55,9 +55,9 @@ float angle_deg(const godot::Vector3 &p_a, const godot::Vector3 &p_b) {
 } // namespace
 
 TEST_CASE("PageFormat: layout constants") {
-    CHECK(COARSE_TEXEL == 261); // 5 header texels, then 64 quads of 4 corners
-    CHECK(TEX_WIDTH == 325); // then a coarse texel per quad (the LOD blend)
-    CHECK(ROW_BYTES == 325 * 8);
+    CHECK(COARSE_TEXEL == 262); // 6 header texels, then 64 quads of 4 corners
+    CHECK(TEX_WIDTH == 326); // then a coarse texel per quad (the LOD blend)
+    CHECK(ROW_BYTES == 326 * 8);
     CHECK(pos_frac_bits(32) == 8);
     CHECK(pos_scale(32) == 256.0f);
     CHECK(pos_frac_bits(16) == 9);
