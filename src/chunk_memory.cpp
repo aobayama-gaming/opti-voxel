@@ -58,10 +58,11 @@ void VoxelState::add_new_loaded(ChunkOutput &new_output) {
     }
     ChunkOutput *old = loaded_chunk.getptr(id);
     if (old) {
-        // Loaded again: the sets don't change, but its new rows hide nothing yet (with the fade on, they are pending).
+        // Loaded again: the sets don't change, but its new rows hide nothing yet (with the fade on, they are pending) and
+        // have no borders.
         old->free();
         *old = new_output;
-        if (stalled.has(id) || fade_ms > 0) {
+        if (stalled.has(id) || fade_ms > 0 || lod_blend) {
             coverage_changed.insert(id);
         }
         return;
@@ -199,8 +200,8 @@ void VoxelState::destroy_marked() {
         leaving.erase(kv.first);
         if (lod_blend) {
             border_gone.push_back(kv.first);
-            if (borders.erase(kv.first) && dying.has(kv.first)) {
-                coverage_changed.insert(kv.first); // fading out, its overlap drawn whole
+            if (!dying.has(kv.first)) {
+                borders.erase(kv.first); // fading out, it keeps its last borders: its shading doesn't snap back
             }
         }
         // No dirty chunk has it as anchor (update_destroy's split rule), so no anchor changes.
@@ -211,8 +212,8 @@ void VoxelState::destroy_marked() {
     to_destroy_chunk.clear();
 }
 
-int VoxelState::drawn_lod_at(const ChunkId &p_point) const {
-    for (int lod = 0; lod < loaded_chunk.max_lod; lod++) {
+int VoxelState::drawn_lod_at(const ChunkId &p_point, int p_below) const {
+    for (int lod = 0; lod < std::min(p_below, loaded_chunk.max_lod); lod++) {
         const ChunkId id = ChunkBorders::chunk_at_lod(p_point, lod);
         if (!loaded_chunk.has(id)) {
             continue;
@@ -272,7 +273,9 @@ void VoxelState::_update_borders() {
     }
     border_gone.clear();
     for (const ChunkId &id : near) {
-        const uint16_t b = ChunkBorders::compute(id, [this](const ChunkId &p) { return drawn_lod_at(p); });
+        // Only whether a face's probes are all at lod + 1 counts: nothing coarser is looked for.
+        const int below = ChunkMath::get_lod(id) + 2;
+        const uint16_t b = ChunkBorders::compute(id, [this, below](const ChunkId &p) { return drawn_lod_at(p, below); });
         const uint16_t *old = borders.getptr(id);
         if ((old ? *old : 0) == b) {
             continue;
@@ -494,6 +497,7 @@ void VoxelState::update_fade(uint32_t p_now) {
             output->free();
             dying.erase(id);
             fades.erase(id);
+            borders.erase(id);
             continue;
         }
         fade->flags &= ~PageFormat::FADE_IN;

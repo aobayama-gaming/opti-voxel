@@ -2,6 +2,7 @@
 
 #include "world_coord.hpp"
 
+#include "chunk_borders.hpp"
 #include "subcube.hpp"
 
 #include <algorithm>
@@ -232,6 +233,11 @@ inline ov::str glsl_constants() {
 }
 
 } // namespace PageFormat
+
+// page_blend_normal reads the borders' face f = 2 axis + (side > 0) as bit f (ChunkBorders::face).
+static_assert(ChunkBorders::face(0, -1) == 0 && ChunkBorders::face(0, 1) == 1 && ChunkBorders::face(1, -1) == 2 && ChunkBorders::face(1, 1) == 3 &&
+                ChunkBorders::face(2, -1) == 4 && ChunkBorders::face(2, 1) == 5,
+        "page_blend_normal's face bits");
 
 // Page shader side (after PageFormat::glsl_constants()): the corner decoders.
 inline constexpr const char GLSL_PAGE_DECODE[] = R"glsl(

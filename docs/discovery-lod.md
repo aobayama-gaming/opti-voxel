@@ -162,7 +162,10 @@ Which chunks are scanned, loaded and dropped. Run `tools/discovery_audit.sh` aft
     have) and the instances of the chunk's list folded per sample at L + 1 (`CascadeGLSL::glsl_coarse_buffer`). Its
     normal goes to `coarse_normal` (uint per sample, packSnorm 8 bits); the emit pass blends the 8 around each corner of
     a quad within N cells of a face into the row's coarse texel for that quad (`PageFormat::COARSE_TEXEL`, after the
-    corners: one texel per quad, the 4 corners' octahedral normals, 0 none). Intermediate channels at L + 1 would cost
+    corners: one texel per quad, the 4 corners' octahedral normals, 0 none). The fold takes this chunk's list: the records a LOD L + 1
+    chunk would drop are eroded away at their drop LOD (the band rule), so they add next to nothing; where trees hand
+    over to moment blobs between L and L + 1, the coarse side's blobs are not in the fine list (a record's drop LOD isn't
+    on the GPU: that would need it in DefRecord). Intermediate channels at L + 1 would cost
     nothing but are not the coarse chunk's surface (its finish, the biome blend, hasn't run), so they would not match.
   - The page shaders (`page_blend_normal`, shared GLSL, Godot and Dawn) mix the corner's normal toward its coarse one
     by a weight of 1 on a face with a coarser chunk across down to 0 at N cells inside (`chunk_face_distance` on the

@@ -5,6 +5,7 @@
 #include "lod_structures.hpp"
 #include "ov/clock.hpp"
 
+#include <climits>
 #include <memory>
 
 // A stalled chunk: the dirty chunks that have it as nearest loaded ancestor (split rule: it stays), in total and
@@ -158,8 +159,8 @@ struct VoxelState {
     FadeAudit audit_fade(int p_max_examples = 0) const;
 
     // The LOD of the finest loaded chunk drawing the LOD0 point p_point (not pending, its sub-cube there not hidden),
-    // -1 if none: what ChunkBorders probes.
-    int drawn_lod_at(const ChunkId &p_point) const;
+    // -1 if none (or none finer than p_below): what ChunkBorders probes.
+    int drawn_lod_at(const ChunkId &p_point, int p_below = INT_MAX) const;
 
     // Frees the dying chunks at once (World::stop, with the loaded ones).
     void free_dying();

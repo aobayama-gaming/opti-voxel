@@ -189,7 +189,7 @@ func _make_flashlight(p_on: bool) -> void:
 	flashlight.spot_range = 60.0
 	flashlight.spot_angle = 32.0
 	flashlight.spot_attenuation = 0.7
-	flashlight.shadow_enabled = true
+	flashlight.shadow_enabled = not "--shadows=0" in Presets.user_args()  # made after Presets.apply_args' --shadows=0
 	flashlight.visible = p_on
 	camera.add_child(flashlight)
 	# The flood around the beam: wide, dimmer, shorter, no shadows (a second shadowed spot doubles the shadow cost).

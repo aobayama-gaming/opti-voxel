@@ -52,8 +52,8 @@ public:
     static constexpr int MATERIAL_BINDING = 10;
     static constexpr int PALETTE_IMAGE_BINDING = 11;
     static constexpr int PALETTE_BATCH_BINDING = 12;
-    static constexpr int COARSE_BINDING = 13;
-    static constexpr int MAX_LOD_BLEND_CELLS = 16; // Settings::lod_blend_cells' largest // the cascade's coarse normals (CascadeGLSL::COARSE_BINDING's buffer)
+    static constexpr int COARSE_BINDING = 13; // the cascade's coarse normals (CascadeGLSL::COARSE_BINDING's buffer)
+    static constexpr int MAX_LOD_BLEND_CELLS = 16; // Settings::lod_blend_cells' largest
     // A batch captures up to 10 GPU timestamps; Godot keeps 256 per frame by default
     // (debug/settings/profiler/max_timestamp_query_elements), shared with the renderer and the discoverer.
     static constexpr uint32_t MAX_BATCHES_PER_FRAME = 16;
