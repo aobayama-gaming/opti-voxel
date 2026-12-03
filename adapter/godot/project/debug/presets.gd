@@ -107,6 +107,14 @@ static func apply_args(p_terrain: Node, p_scene_root: Node, p_args: PackedString
 		p_terrain.world_origin_z = o[2].to_int()
 	if args.get("grade", "1") == "0":
 		ungrade(p_scene_root)
+	if args.get("shadows", "1") == "0":
+		# --shadows=0: the scene's lights cast none (tells a shading artefact from a shadow).
+		for light in p_scene_root.find_children("*", "Light3D", true, false):
+			light.shadow_enabled = false
+	if args.get("ssao", "1") == "0":
+		var env := environment(p_scene_root)
+		if env:
+			env.ssao_enabled = false
 	return true
 
 
