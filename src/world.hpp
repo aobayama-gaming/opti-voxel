@@ -53,7 +53,7 @@ public:
         int lod_view_min = 0; // the finest LOD the view loads (ScanView::min_lod), read every frame
         // LOD fade: a chunk and what it replaces cross-fade (a dithered blend) over this many seconds instead of swapping in
         // one frame (VoxelState::fade_ms, docs/discovery-lod.md). 0: off.
-        float lod_fade_s = 0.0f;
+        float lod_fade_s = 0.25f;
         GPUDirectMesher::Settings direct;
         int debug_view = 0;
         bool specialize_shaders = true; // SDFCascade::specialize
