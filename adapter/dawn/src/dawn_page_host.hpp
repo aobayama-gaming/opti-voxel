@@ -66,6 +66,7 @@ public:
     void set_decode(const PageDecode &p_decode) override;
     void set_materials(const Material::Library::Image &p_image) override;
     void set_debug_view(int p_view) override;
+    void set_fade(uint32_t p_now_ms, uint32_t p_duration_ms) override;
 
     gpu::Buffer rt_attach_page(int p_page, gpu::Texture p_texture) override;
     void rt_detach_page(int p_page) override;
@@ -94,8 +95,8 @@ private:
         float view_up[4];
         float shadow[4]; // on, normal offset (metres), a texel in uv
         float look[4]; // graded, the sky light's energy, the sky's exposure
-        int32_t ints[4]; // skirt_size, debug_view
-        float floats[4]; // pos_scale, voxel_size, time
+        int32_t ints[4]; // skirt_size, debug_view, the fade clock (ms, its bits), the fade's duration (ms)
+        float floats[4]; // pos_scale, voxel_size, time, 1 in the shadow pass
     };
 
     wgpu::Texture make_texture(wgpu::TextureFormat p_format, uint32_t p_width, uint32_t p_height) const;
@@ -133,6 +134,8 @@ private:
     wgpu::Buffer indices; // QUAD_GROUP quads: corners A B C D = 4q+0..3, triangles A,B,D / A,D,C
     PageDecode decode;
     int debug_view = 0;
+    uint32_t fade_now = 0; // set_fade's
+    uint32_t fade_ms = 0;
     std::vector<Page> pages;
     int last_drawn = 0;
 };

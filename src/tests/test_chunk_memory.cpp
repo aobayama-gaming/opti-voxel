@@ -199,20 +199,47 @@ void sim_scan_node(const ChunkId &p_node, int p_lod, const double p_camera[3], d
 }
 
 // The rows of the chunks as the GPU holds them: each output is a fresh row range (its serial in quad_offset) that
-// hides nothing until set_hidden writes it, and is gone once released.
+// hides nothing and is pending (the emit pass's header) until set_header writes it, and is gone once released.
 struct MockPages : ChunkReleaser {
-    ov::HashMap<uint32_t, uint64_t, ov::DefaultHash> rows;
+    struct Row {
+        uint64_t hidden = 0;
+        PageFormat::FadeHeader fade;
+    };
+    ov::HashMap<uint32_t, Row, ov::DefaultHash> rows;
     uint32_t next = 0;
 
     void load(ChunkOutput &r_out) {
         r_out.owner = this;
         r_out.quad_count = 1;
         r_out.quad_offset = next++;
-        rows.insert(r_out.quad_offset, 0);
+        Row row;
+        row.fade.flags = PageFormat::FADE_PENDING;
+        rows.insert(r_out.quad_offset, row);
     }
     void release_chunk(const ChunkOutput &p_chunk) override { rows.erase(p_chunk.quad_offset); }
-    void set_hidden(const ChunkOutput &p_chunk, uint64_t p_mask) override { rows[p_chunk.quad_offset] = p_mask; }
+    void set_header(const ChunkOutput &p_chunk, uint64_t p_mask, const PageFormat::FadeHeader &p_fade) override {
+        rows[p_chunk.quad_offset] = Row{ p_mask, p_fade };
+    }
 };
+
+// What a chunk's rows draw (loaded or dying), for the overlap and hole counts: nothing while pending, and per sub-cube
+// whether drawn whole (not hidden, not fading out, the chunk not fading in).
+struct Drawn {
+    bool any = false; // something of it, whole or fading
+    uint64_t whole = 0; // the sub-cubes drawn whole
+};
+Drawn drawn_of(const VoxelState &p_state, const ChunkId &p_id) {
+    const bool loaded = p_state.loaded_chunk.has(p_id);
+    if (!loaded && !p_state.dying.has(p_id)) {
+        return {};
+    }
+    const PageFormat::FadeHeader h = p_state.fade_ms > 0 ? p_state.fade_header(p_id) : PageFormat::FadeHeader();
+    const uint64_t hidden = loaded || p_state.fade_ms > 0 ? p_state.hidden_mask(p_id) : 0;
+    if ((h.flags & PageFormat::FADE_PENDING) != 0 || hidden == ~uint64_t(0)) {
+        return {};
+    }
+    return { true, (h.flags & PageFormat::FADE_IN) != 0 ? 0 : ~(hidden | h.out_mask) };
+}
 
 struct Sim {
     std::mt19937_64 rng;
@@ -239,11 +266,72 @@ struct Sim {
     int64_t destroyed = 0;
     // Broken invariants, counted (doctest's REQUIRE needs exceptions); a run stops at the first.
     int64_t failures = 0;
+    // The fade clock (ms): FRAME_MS a frame.
+    uint32_t clock = 0;
+    static constexpr uint32_t FRAME_MS = 7;
+    // Every COUNT_EVERY frames when `count` is set (the fade test): loaded or dying chunks
+    // drawn whole over a sub-cube an ancestor also draws whole (two LODs in one place, not a cross-fade), and scanned
+    // chunks with nothing drawn over or under them (holes).
+    bool count = false;
+    static constexpr int COUNT_EVERY = 4;
+    int64_t overlaps = 0;
+    int64_t holes = 0;
 
-    explicit Sim(uint64_t p_seed) :
+    explicit Sim(uint64_t p_seed, uint32_t p_fade_ms = 0) :
             rng(p_seed) {
         state.set_max_lod(SIM_MAX_LOD);
         state.verify = true;
+        state.fade_ms = p_fade_ms;
+    }
+
+    int64_t unpaired_dying = 0; // VoxelState::audit_fade, summed
+    int64_t unpaired_loaded = 0;
+
+    void count_overlaps_and_holes() {
+        if (state.fade_ms > 0) {
+            const VoxelState::FadeAudit audit = state.audit_fade();
+            unpaired_dying += audit.unpaired_dying;
+            unpaired_loaded += audit.unpaired_loaded;
+        }
+        LODHashSet under; // ancestors of something drawn
+        under.max_lod = SIM_MAX_LOD;
+        auto count = [&](const ChunkId &p_id) {
+            const Drawn d = drawn_of(state, p_id);
+            if (!d.any) {
+                return;
+            }
+            ChunkId a = p_id;
+            for (int lod = ChunkMath::get_lod(a) + 1; lod < SIM_MAX_LOD; lod++) {
+                a = ChunkMath::get_parent_from_child(a);
+                if (!under.has(a)) {
+                    under.insert(a);
+                }
+                const Drawn ad = drawn_of(state, a);
+                if (d.whole != 0 && (ad.whole & ChunkMath::subcube_bits(a, p_id)) != 0) {
+                    overlaps++;
+                    break;
+                }
+            }
+        };
+        for (const auto &kv : state.loaded_chunk) {
+            count(kv.first);
+        }
+        for (const auto &kv : state.dying) {
+            count(kv.first);
+        }
+        for (const ChunkId &id : *state.scanned_chunk) {
+            if (drawn_of(state, id).any || under.has(id)) {
+                continue;
+            }
+            bool covered = false;
+            ChunkId a = id;
+            for (int lod = ChunkMath::get_lod(a) + 1; lod < SIM_MAX_LOD && !covered; lod++) {
+                a = ChunkMath::get_parent_from_child(a);
+                const Drawn ad = drawn_of(state, a);
+                covered = ad.any && (state.hidden_mask(a) & ChunkMath::subcube_bits(a, id)) != ChunkMath::subcube_bits(a, id);
+            }
+            holes += covered ? 0 : 1;
+        }
     }
 
     int uniform(int p_n) { return int(rng() % uint64_t(p_n)); }
@@ -327,13 +415,27 @@ struct Sim {
         }
         destroyed += state.to_destroy_chunk.size();
         state.destroy_marked();
-        // After compaction (none here): every loaded chunk's rows hide what its coverage says.
+        // After compaction (none here): every loaded or dying chunk's rows hide what its coverage says, and fade as
+        // its fade says (with the fade off, the rows' fade is never read).
+        clock += FRAME_MS;
+        state.update_fade(clock);
         state.push_coverage();
+        auto check_rows = [&](const ChunkId &p_id, const ChunkOutput &p_out) {
+            const MockPages::Row *row = pages.rows.getptr(p_out.quad_offset);
+            failures += row && row->hidden == state.hidden_mask(p_id) ? 0 : 1;
+            failures += !row || state.fade_ms == 0 || row->fade == state.fade_header(p_id) ? 0 : 1;
+        };
         for (const auto &kv : state.loaded_chunk) {
-            const uint64_t *row = pages.rows.getptr(kv.second.quad_offset);
-            failures += row && *row == state.hidden_mask(kv.first) ? 0 : 1;
+            check_rows(kv.first, kv.second);
         }
-        failures += pages.rows.size() == state.loaded_chunk.size() ? 0 : 1;
+        for (const auto &kv : state.dying) {
+            check_rows(kv.first, kv.second);
+            failures += state.loaded_chunk.has(kv.first) ? 1 : 0;
+        }
+        failures += pages.rows.size() == state.loaded_chunk.size() + state.dying.size() ? 0 : 1;
+        if (count && (clock / FRAME_MS) % COUNT_EVERY == 0) {
+            count_overlaps_and_holes();
+        }
     }
 
     // The incremental destroy check against the full recompute (which also checks dirty = scan - loaded
@@ -383,7 +485,8 @@ struct Sim {
         if (published) {
             take_scan();
         }
-        for (int guard = 0; guard < 100000 && (!queue.empty() || !in_flight.empty() || !state.to_destroy_chunk.is_empty()); guard++) {
+        for (int guard = 0; guard < 100000 && (!queue.empty() || !in_flight.empty() || !state.to_destroy_chunk.is_empty() || !state.dying.is_empty() || !state.fades.is_empty());
+                guard++) {
             dispatch();
             while (!in_flight.empty()) {
                 result();
@@ -393,6 +496,7 @@ struct Sim {
         }
         failures += state.dirty_chunk.is_empty() ? 0 : 1;
         failures += state.loaded_chunk.size() == state.scanned_chunk->size() ? 0 : 1;
+        failures += state.dying.is_empty() && state.fades.is_empty() ? 0 : 1; // every fade ended
         for (const ChunkId &id : *state.scanned_chunk) {
             failures += state.loaded_chunk.has(id) ? 0 : 1;
         }
@@ -416,7 +520,184 @@ TEST_CASE("VoxelState: randomized scans and results, incremental destroy = full 
         CHECK(sim.failures == 0);
         events += sim.events;
         MESSAGE("seed ", seed, ": ", sim.events, " events, ", sim.state.stats.verify_checks, " comparisons, ", sim.state.stats.rescans, " rescans, ", sim.scans_published, " scans (", sim.scans_skipped, " skipped), ", sim.results,
-                " results (", sim.stale_results, " stale), ", sim.destroyed, " destroyed, last scan ", sim.state.scanned_chunk->size(), " chunks");
+                " results (", sim.stale_results, " stale), ", sim.destroyed, " destroyed, last scan ", sim.state.scanned_chunk->size(), " chunks, ", sim.overlaps, " overlaps, ", sim.holes, " holes");
     }
     CHECK(events >= 100000);
+}
+
+namespace {
+
+// Chunks with rows (a fade keeps drawn ones while they fade out).
+void load_paged(VoxelState &r_state, MockPages &r_pages, const std::vector<ChunkId> &p_ids) {
+    for (const ChunkId &id : p_ids) {
+        ChunkOutput out;
+        out.chunk_id = id;
+        r_pages.load(out);
+        r_state.add_new_loaded(out);
+    }
+}
+
+uint32_t fade_flags(const VoxelState &p_state, const ChunkId &p_id) {
+    return p_state.fade_header(p_id).flags;
+}
+
+// A chunk loaded and faded in (fade 100 ms, ticks at 100, 200, ...): drawn at p_at.
+VoxelState faded_in(MockPages &r_pages, const std::vector<ChunkId> &p_ids, uint32_t p_at) {
+    VoxelState state = make_state();
+    state.fade_ms = 100;
+    scan(state, p_ids);
+    load_paged(state, r_pages, p_ids);
+    state.update_fade(p_at - 200);
+    state.update_fade(p_at - 100);
+    state.update_fade(p_at);
+    return state;
+}
+
+} // namespace
+
+TEST_CASE("LOD fade: a split's child fades in over its parent's sub-cubes from the same tick, then they are hidden") {
+    MockPages pages;
+    const ChunkId parent(4, 4, 4); // LOD 2
+    VoxelState state = faded_in(pages, { parent }, 300);
+    CHECK(state.fade_header(parent) == PageFormat::FadeHeader());
+    CHECK(state.fades.is_empty());
+
+    const std::vector<ChunkId> children = children_of(parent);
+    scan(state, children);
+    update(state);
+    load_paged(state, pages, { children[0] });
+    update(state);
+    state.update_fade(350); // mid-tick: the child waits, the parent draws the place whole
+    CHECK(fade_flags(state, children[0]) == PageFormat::FADE_PENDING);
+    CHECK(state.hidden_mask(parent) == 0);
+    CHECK(state.fade_header(parent).out_mask == 0);
+
+    state.update_fade(400);
+    const uint64_t bits = ChunkMath::subcube_bits(parent, children[0]);
+    CHECK(fade_flags(state, children[0]) == PageFormat::FADE_IN);
+    CHECK(state.fade_header(parent).out_mask == bits);
+    CHECK(state.fade_header(parent).stamp == state.fade_header(children[0]).stamp); // the complementary dither
+    CHECK(state.hidden_mask(parent) == 0); // fading, not hidden yet
+
+    state.update_fade(500);
+    CHECK(state.fade_header(children[0]) == PageFormat::FadeHeader());
+    CHECK(state.fade_header(parent) == PageFormat::FadeHeader());
+    CHECK(state.hidden_mask(parent) == bits);
+}
+
+TEST_CASE("LOD fade: a merge fades the parent in and its destroyed children out from the same tick") {
+    MockPages pages;
+    const std::vector<ChunkId> children = children_of(PARENT);
+    VoxelState state = faded_in(pages, children, 300);
+    scan(state, { PARENT });
+    update(state);
+    load_paged(state, pages, { PARENT });
+    update(state);
+    CHECK(state.to_destroy_chunk.size() == 8);
+    state.destroy_marked(); // out of the loaded set (the rule's), still drawn
+    CHECK(state.loaded_chunk.size() == 1);
+    CHECK(state.dying.size() == 8);
+    CHECK(pages.rows.size() == 9);
+
+    state.update_fade(400);
+    CHECK(fade_flags(state, PARENT) == PageFormat::FADE_IN);
+    for (const ChunkId &child : children) {
+        CHECK(state.fade_header(child).out_mask == ~uint64_t(0));
+        CHECK(state.fade_header(child).stamp == state.fade_header(PARENT).stamp);
+    }
+    state.update_fade(500);
+    CHECK(state.dying.is_empty());
+    CHECK(pages.rows.size() == 1);
+    CHECK(state.fade_header(PARENT) == PageFormat::FadeHeader());
+    CHECK(state.fades.is_empty());
+}
+
+TEST_CASE("LOD fade: a split undone draws the parent whole at once, its children fade out") {
+    MockPages pages;
+    const ChunkId parent(4, 4, 4);
+    VoxelState state = faded_in(pages, { parent }, 300);
+    const std::vector<ChunkId> children = children_of(parent);
+    scan(state, children);
+    update(state);
+    load_paged(state, pages, { children[0] });
+    update(state);
+    state.update_fade(400);
+    state.update_fade(500);
+    CHECK(state.hidden_mask(parent) == ChunkMath::subcube_bits(parent, children[0]));
+
+    scan(state, { parent });
+    update(state);
+    state.update_fade(520); // mid-tick: needed whole again, shown at once
+    CHECK(state.hidden_mask(parent) == 0);
+    CHECK(state.to_destroy_chunk.has(children[0]));
+    state.destroy_marked();
+    state.update_fade(600);
+    CHECK(state.fade_header(children[0]).out_mask == ~uint64_t(0));
+    state.update_fade(700);
+    CHECK(state.dying.is_empty());
+    CHECK(state.fades.is_empty());
+}
+
+TEST_CASE("LOD fade: a dying chunk meshed again is drawn at once; an edited drawn chunk stays drawn") {
+    MockPages pages;
+    const std::vector<ChunkId> children = children_of(PARENT);
+    VoxelState state = faded_in(pages, children, 300);
+    scan(state, { PARENT });
+    update(state);
+    load_paged(state, pages, { PARENT });
+    update(state);
+    state.destroy_marked();
+    CHECK(state.dying.has(children[0]));
+    scan(state, children);
+    load_paged(state, pages, { children[0] }); // back in the scan and meshed while it faded out
+    CHECK_FALSE(state.dying.has(children[0]));
+    CHECK(state.loaded_chunk.has(children[0]));
+    CHECK(pages.rows.size() == 1 + 8); // its old rows released, the new ones in
+    // Drawn at once, as its dying copy was: pending, it left a hole until the next tick, then faded in over nothing
+    // (the black chunks flying up and down).
+    CHECK(fade_flags(state, children[0]) == 0);
+    state.push_coverage();
+    const MockPages::Row *again = pages.rows.getptr(state.loaded_chunk[children[0]].quad_offset);
+    CHECK((again && again->fade == PageFormat::FadeHeader()));
+
+    // An edit re-meshes a drawn chunk: its new rows (pending from the emit pass) get its header, drawn.
+    const ChunkOutput before = state.loaded_chunk[PARENT];
+    state.update_fade(400);
+    state.update_fade(500);
+    CHECK(state.fade_header(PARENT) == PageFormat::FadeHeader());
+    state.push_coverage();
+    load_paged(state, pages, { PARENT });
+    state.push_coverage();
+    const MockPages::Row *row = pages.rows.getptr(state.loaded_chunk[PARENT].quad_offset);
+    CHECK((row && row->fade == PageFormat::FadeHeader()));
+    CHECK_FALSE(pages.rows.has(before.quad_offset));
+}
+
+// The same with the LOD fade: the incremental destroy still equals the recompute (the fade only delays what the rule
+// shows), the rows' headers follow the state, every fade ends once the camera stops, and the fade draws no more two
+// LODs in one place than the rule alone (only cross-fades, which this count leaves out) nor leaves more holes than the
+// tick it waits.
+TEST_CASE("LOD fade: randomized scans and results over the rule: same destroy, headers follow, fades paired") {
+    for (uint64_t seed = 1; seed <= 2; seed++) { // two Sims a seed: the suite's time budget
+        Sim off(seed);
+        Sim on(seed, 50);
+        off.count = on.count = true;
+        for (int i = 0; i < 25000 && off.failures == 0 && on.failures == 0; i++) {
+            off.step();
+            on.step();
+            if (i % 5000 == 4999) {
+                off.settle();
+                on.settle();
+            }
+        }
+        CHECK(off.failures == 0);
+        CHECK(on.failures == 0);
+        CHECK(on.state.stats.fades_started > 0);
+        CHECK(on.state.stats.fades_dying > 0);
+        // A sub-cube fades out only with what fades in over it (fade_paired): the rare exceptions are pairs whose new
+        // side was destroyed during the tick. Unpaired sub-cubes wait drawn, a little more overlap than the rule alone.
+        CHECK(on.unpaired_loaded * 1000 < on.state.stats.fades_started);
+        CHECK(on.overlaps * 100 <= off.overlaps * 115);
+        MESSAGE("seed ", seed, ": overlaps ", off.overlaps, " off, ", on.overlaps, " on; holes ", off.holes, " off, ", on.holes, " on; ", on.state.stats.fades_started, " fades, ", on.state.stats.fades_dying, " dying; unpaired fade-outs: ", on.unpaired_loaded, " sub-cube sets, ", on.unpaired_dying, " dying chunks (to nothing)");
+    }
 }

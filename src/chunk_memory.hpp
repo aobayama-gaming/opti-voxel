@@ -23,6 +23,16 @@ struct Stall {
 };
 using StallMap = ov::HashMap<ChunkId, Stall, Vector3i64Hasher>;
 
+// A chunk's LOD fade (VoxelState::fade_ms > 0), a layer over the destroy rule and its coverage: what the rule shows
+// fades in, what it hides or destroys fades out, both from the same tick (docs/discovery-lod.md, "LOD fade").
+struct ChunkFade {
+    uint64_t shown_hidden = 0; // the sub-cubes its rows hide: the rule's (Stall::hidden), once their fade out ended
+    uint64_t out_mask = 0; // sub-cubes fading out this tick (all of them: a dying chunk)
+    uint32_t flags = 0; // PageFormat::FADE_PENDING (landed, waits for the next tick) | FADE_IN (fading in this tick)
+
+    bool idle() const { return shown_hidden == 0 && out_mask == 0 && flags == 0; }
+};
+
 // What the main thread knows of the chunks: the scan, the loaded set, and which loaded chunks can go.
 // The destroy rule (a chunk outside the scan goes once nothing still being generated needs it) is kept
 // up to date per event (scan delta, mesher result, destruction) instead of recomputed per frame:
@@ -34,6 +44,7 @@ struct VoxelState {
         loaded_chunk.max_lod = p_max_lod;
         to_destroy_chunk.max_lod = p_max_lod;
         leaving.max_lod = p_max_lod;
+        dying.max_lod = p_max_lod;
         scanned_chunk->max_lod = p_max_lod;
     };
 
@@ -50,8 +61,16 @@ struct VoxelState {
     StallMap stalled;
     // Loaded and not scanned: the only chunks that can be destroyed.
     LODHashSet leaving;
-    // Chunks whose hidden_mask changed (or that were re-meshed into new rows) since push_coverage.
+    // Chunks whose header (hidden_mask, fade_header) changed, or that were re-meshed into new rows, since push_coverage.
     ov::HashSet<ChunkId, Vector3i64Hasher> coverage_changed;
+
+    // LOD fade: 0 off (the rule's changes show at once). Otherwise every change the rule makes to what is drawn
+    // cross-fades over fade_ms: fades start on ticks of fade_ms, so a chunk shown and what it replaces share a stamp.
+    uint32_t fade_ms = 0;
+    // The chunks with a fade state (loaded or dying).
+    ov::HashMap<ChunkId, ChunkFade, Vector3i64Hasher> fades;
+    // Destroyed by the rule (out of the loaded set) but still drawn: they fade out whole, then are freed.
+    ChunkHashMap dying;
 
     // The caller's frame counter (VoxelTerrain::_process), for the hand-off latency.
     uint64_t frame = 0;
@@ -77,6 +96,8 @@ struct VoxelState {
         // Frames from a loaded chunk's first stalled sub-cube to its last one clearing (its replacements loaded, or no
         // longer scanned): how long a parent stays drawn over its children. Cumulative.
         LatencyHist handoff_frames;
+        int64_t fades_started = 0; // chunks fading in, and chunks fading sub-cubes or all of themselves out
+        int64_t fades_dying = 0; // destroyed chunks kept while they faded out
     } stats;
 
     // A new scan and the change from the previous one (see ScanDelta).
@@ -92,22 +113,47 @@ struct VoxelState {
     // dirty chunk has as nearest loaded ancestor.
     void compute_destroy_full(ChunkHashMap &r_to_destroy, StallMap *r_stalled = nullptr) const;
     // The sub-cubes of a loaded chunk that can be hidden (PageFormat's coverage texel): the covered ones of a
-    // stalled chunk, none (0) otherwise.
+    // stalled chunk, none (0) otherwise. With the fade on, those whose fade out ended (ChunkFade::shown_hidden).
     uint64_t hidden_mask(const ChunkId &p_loaded) const;
+    // A loaded or dying chunk's fade header (the default draws it).
+    PageFormat::FadeHeader fade_header(const ChunkId &p_chunk) const;
+    // A loaded or dying chunk's output (compaction moves both), null if neither.
+    ChunkOutput *find_output(const ChunkId &p_chunk);
     // The covered sub-cubes of all the stalled chunks (stats).
     int64_t hidden_subcubes() const;
     // Compares to_destroy_chunk (as update_destroy left it), stalled, dirty_chunk and leaving
     // with the full recompute; the number of differences, also added to stats.verify_mismatches.
     int64_t verify_against_full();
 
-    // Frees the chunks of to_destroy_chunk and drops them from the loaded set.
+    // Frees the chunks of to_destroy_chunk and drops them from the loaded set (with the fade on, the drawn ones go to
+    // dying first).
     void destroy_marked();
 
-    // Hands the hidden_mask of every loaded chunk in coverage_changed to its owner (the meshers whose chunks live in
-    // pages, ChunkReleaser::set_hidden); call after compaction, so the rows are current.
+    // The fade's frame, at p_now ms on the fade clock (after destruction and compaction, before push_coverage):
+    // sub-cubes the rule needs again are drawn at once; on a new tick, the last tick's fades end (sub-cubes hidden,
+    // dying chunks freed) and the next ones start (landed chunks in; newly hidden sub-cubes and dying chunks out).
+    void update_fade(uint32_t p_now);
+
+    // Hands the header (hidden_mask, fade_header) of every loaded or dying chunk in coverage_changed to its owner (the
+    // meshers whose chunks live in pages, ChunkReleaser::set_header); call after compaction, so the rows are current.
     void push_coverage();
 
-    // Back to an empty state (the loaded outputs must have been freed).
+    // Debug (--destroy_verify with the fade on): what fades out with nothing drawn in its place, the dither's holes. A
+    // sub-cube of a loaded chunk, or a dying chunk, fading out with no drawn (not pending) chunk below it and no drawn
+    // ancestor over it; up to p_max_examples described in r_examples.
+    struct FadeAudit {
+        int64_t unpaired_loaded = 0; // loaded chunks with quads and such sub-cubes
+        int64_t unpaired_dying = 0; // dying chunks fading out over nothing (or over sub-cubes without surface)
+        int64_t unpaired_in = 0; // chunks fading in with nothing drawn (or fading out) over or under them
+        std::vector<ov::str> examples; // loaded ones: a bug (dying ones can't tell an empty sub-cube)
+        std::vector<ov::str> in_examples; // fading-in ones: right where nothing was drawn (a load, terrain coming into view)
+    };
+    FadeAudit audit_fade(int p_max_examples = 0) const;
+
+    // Frees the dying chunks at once (World::stop, with the loaded ones).
+    void free_dying();
+
+    // Back to an empty state (the loaded and dying outputs must have been freed).
     void clear();
 
 private:
@@ -117,5 +163,22 @@ private:
     // coverage_changed when its hidden mask changes.
     void _stall_add(const ChunkId &p_loaded, const ChunkId &p_dirty, int32_t p_delta);
     void _rescan_below(const ChunkId &p_loaded);
+    // The fade: the tick of the fades running (fade clock / fade_ms) and its stamp (the clock's low 16 bits at its
+    // start); the landed chunks waiting for the next tick; the loaded chunks whose hidden sub-cubes the rule changed,
+    // the chunks that died, and the chunks fading this tick.
+    uint32_t fade_tick = 0;
+    uint16_t fade_stamp = 0;
+    std::vector<ChunkId> fade_pending;
+    ov::HashSet<ChunkId, Vector3i64Hasher> fade_check;
+    std::vector<ChunkId> fade_died;
+    std::vector<ChunkId> fade_active;
+    // This tick: per drawn chunk, the sub-cubes covered by chunks starting to fade in (what may fade out with them);
+    // the chunks still hiding sub-cubes nothing paired yet.
+    ov::HashMap<ChunkId, uint64_t, Vector3i64Hasher> fade_paired;
+    std::vector<ChunkId> fade_retry;
+    // What the rule hides of a loaded chunk now: its stall's covered sub-cubes; none back in the scan; leaving and no
+    // longer stalled (about to die), what it hides already.
+    uint64_t _fade_target(const ChunkId &p_loaded, const ChunkFade &p_fade) const;
+    void _fade_changed(const ChunkId &p_chunk, ChunkFade &p_fade);
     void _verify_delta(const LODHashSet &p_new, const ScanDelta &p_delta);
 };

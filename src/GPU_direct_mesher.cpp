@@ -682,7 +682,7 @@ void GPUDirectMesher::process_queue() {
     _update_dirty_bounds();
     // Before acquiring pages too: a kill must not land on a page reused by this frame's batches.
     _flush_kills();
-    _flush_hidden();
+    flush_headers();
 
     // Batches of one frame share the scratch buffers, the staging texture and the status buffer: the
     // render graph orders them like batches of consecutive frames (each readback copies its own data
@@ -1118,31 +1118,32 @@ void GPUDirectMesher::release_chunk(const ChunkOutput &p_chunk) {
     pending_kill_ranges.push_back(p_chunk.quad_count);
 }
 
-void GPUDirectMesher::set_hidden(const ChunkOutput &p_chunk, uint64_t p_mask) {
+void GPUDirectMesher::set_header(const ChunkOutput &p_chunk, uint64_t p_hidden, const PageFormat::FadeHeader &p_fade) {
     OV_ERR_FAIL_INDEX(p_chunk.page, int(page_state.size()));
-    pending_hidden.push_back(p_chunk.page);
-    pending_hidden.push_back(p_chunk.quad_offset / QuadPagePool::QUAD_GROUP);
-    pending_hidden.push_back(groups_of(p_chunk.quad_count));
-    pending_hidden.push_back(int64_t(p_mask));
-    pending_hidden.push_back(int64_t(WorldCoord::lo32(p_chunk.chunk_id.z)) | int64_t(p_chunk.palette.offset) << 32);
-    stats.hidden_rows += groups_of(p_chunk.quad_count);
+    QuadPagePool::HeaderWrite &w = pending_headers.emplace_back();
+    w.page = p_chunk.page;
+    w.first_row = p_chunk.quad_offset / QuadPagePool::QUAD_GROUP;
+    w.rows = groups_of(p_chunk.quad_count);
+    PageFormat::encode_coverage(w.texels, int32_t(WorldCoord::lo32(p_chunk.chunk_id.z)), p_chunk.palette.offset, p_hidden, !p_fade.drawn());
+    PageFormat::encode_fade(w.texels + (PageFormat::FADE_TEXEL - PageFormat::HEADER_WRITE_FIRST) * PageFormat::TEXEL_CHANNELS, p_fade);
+    stats.hidden_rows += w.rows;
 }
 
-void GPUDirectMesher::_rt_set_hidden(const std::vector<int64_t> &p_writes, uint64_t p_flow) {
-    OV_TRACE("pages", "rt_set_hidden");
-    Trace::flow(Trace::Kind::FLOW_END, "hidden", p_flow);
-    pool->rt_set_hidden(p_writes);
+void GPUDirectMesher::_rt_set_header(const std::vector<QuadPagePool::HeaderWrite> &p_writes, uint64_t p_flow) {
+    OV_TRACE("pages", "rt_set_header");
+    Trace::flow(Trace::Kind::FLOW_END, "headers", p_flow);
+    pool->rt_set_header(p_writes);
 }
 
-void GPUDirectMesher::_flush_hidden() {
-    if (pending_hidden.empty()) {
+void GPUDirectMesher::flush_headers() {
+    if (pending_headers.empty()) {
         return;
     }
     // Recorded after the last compaction (VoxelState::push_coverage), flushed before the next one moves rows.
-    OV_TRACE("pages", "flush_hidden");
-    Trace::flow(Trace::Kind::FLOW_START, "hidden", ++rt_posts);
-    device->post([this, writes = std::move(pending_hidden), flow = rt_posts]() { _rt_set_hidden(writes, flow); });
-    pending_hidden.clear();
+    OV_TRACE("pages", "flush_headers");
+    Trace::flow(Trace::Kind::FLOW_START, "headers", ++rt_posts);
+    device->post([this, writes = std::move(pending_headers), flow = rt_posts]() { _rt_set_header(writes, flow); });
+    pending_headers.clear();
 }
 
 void GPUDirectMesher::compact(VoxelState &r_state) {
@@ -1274,7 +1275,7 @@ bool GPUDirectMesher::_compact_pages(const std::vector<int> &p_pages, VoxelState
             ps.live_quads += moved.count;
             ps.live_groups += rows;
 
-            ChunkOutput *out = r_state.loaded_chunk.getptr(m.chunk.id);
+            ChunkOutput *out = r_state.find_output(m.chunk.id); // a dying chunk still has rows
             if (out && out->owner == this && out->page == m.src_page) {
                 out->page = page;
                 out->quad_offset = moved.offset;

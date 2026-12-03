@@ -17,6 +17,7 @@ var yaw: float = 0.0
 var marks_dir := "user://marks"
 var mark_index := 0
 var pending_audit := {}  # the mark waiting for its discovery audit report
+var recorder: Node = null  # R: debug/frame_recorder.gd
 var clip_terrain: Node = null  # the clip planes follow the altitude (Presets.clip_planes)
 var base_near := 0.05
 
@@ -313,16 +314,24 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_H:
 		_mark("hole", true)
 
+	# R records the viewport, frame by frame, to <marks dir>/rec_NNN (debug/frame_recorder.gd): for what flickers.
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_R:
+		if not recorder:
+			recorder = preload("res://debug/frame_recorder.gd").new()
+			add_child(recorder)
+			recorder.setup(marks_dir, self, camera, _terrain())
+		recorder.toggle()
+
 	# F5 saves the live instance edits (the digs) as user://<world>.edits.json: a world file's "edits" key loads them.
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F5:
 		_save_edits()
 
 	# V cycles the debug views (VoxelTerrain.debug_view): shaded, normals, LOD, page, wireframe, chunk, group, quad, faceted,
-	# material, biome (12; 10 / 11 are the bench's bark probe). B toggles the biome view.
+	# material, biome, coverage, LOD fade (12-14; 10 / 11 are the bench's bark probe). B toggles the biome view.
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_V:
 		var terrain := _terrain()
 		if terrain:
-			var views := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12]
+			var views := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14]
 			terrain.debug_view = views[(views.find(terrain.debug_view) + 1) % views.size()]
 			print("debug view ", terrain.debug_view)
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_B:

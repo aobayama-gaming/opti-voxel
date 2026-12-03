@@ -1,5 +1,6 @@
 #pragma once
 
+#include "page_format.hpp"
 #include "palette_block.hpp"
 #include "world_coord.hpp"
 
@@ -12,8 +13,9 @@ struct ChunkOutput;
 struct ChunkReleaser {
     virtual ~ChunkReleaser() = default;
     virtual void release_chunk(const ChunkOutput &p_chunk) = 0;
-    // The chunk's hidden sub-cubes (PageFormat's coverage texel; 0 draws all), from its current rows.
-    virtual void set_hidden(const ChunkOutput &p_chunk, uint64_t p_mask) = 0;
+    // The chunk's header state, written into its current rows: its hidden sub-cubes (PageFormat's coverage texel; 0 draws
+    // all) and its LOD fade (PageFormat::FadeHeader).
+    virtual void set_header(const ChunkOutput &p_chunk, uint64_t p_hidden, const PageFormat::FadeHeader &p_fade) = 0;
 };
 
 struct ChunkOutput {

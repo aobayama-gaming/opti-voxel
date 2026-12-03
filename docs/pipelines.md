@@ -11,7 +11,8 @@ origin parity and the GPU checks (`docs/testing.md`).
   RenderingDevice: its work posted to the render thread, `Device::post`), quads written straight into `QuadPagePool`
   pages, which the host draws (Godot: MultiMesh instances of 64-quad groups, the page shader in
   `godot_page_host.cpp`) pulling their corners from a GPU-written RGBA16UI
-  texture: one row per group, a header with the owning chunk id, then 8 B per corner (chunk-local
+  texture: one row per group, a header (5 texels: the owning chunk id and palette block, the coverage mask, the LOD fade,
+  `docs/discovery-lod.md`), then 8 B per corner (chunk-local
   13-bit fixed point, 1/256 cell + a 9-bit palette index + 16-bit octahedral normal, at most ~1 degree off).
   Layout, decoders and the GLSL of both (constants substituted, no literal elsewhere): `src/page_format.hpp`. Only a ~2 KB per-batch directory comes back to the CPU (asynchronously) for bookkeeping.
   Shared GLSL: `src/gpu_glsl.hpp`, direct passes: `src/gpu_direct_glsl.hpp`.

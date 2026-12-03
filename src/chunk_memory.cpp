@@ -23,6 +23,9 @@ void VoxelState::add_scan_chunk(std::unique_ptr<LODHashSet> p_scanned_chunk, con
     for (const ChunkId &id : p_delta.entered) {
         if (loaded_chunk.has(id)) {
             leaving.erase(id);
+            if (fade_ms > 0) {
+                fade_check.insert(id); // back in the scan: drawn whole again
+            }
         } else {
             // Must be generated.
             dirty_chunk.insert(id);
@@ -41,15 +44,34 @@ void VoxelState::add_new_loaded(ChunkOutput &new_output) {
     if (to_destroy_chunk.has(id)) {
         to_destroy_chunk.erase(id);
     }
+    bool redrawn = false;
+    if (ChunkOutput *gone = dying.getptr(id)) {
+        // Meshed again while it faded out (the camera turned back): the new copy replaces it (two copies in the pages
+        // would confuse compaction) and is drawn at once, the same chunk. Pending, it left a hole until the next tick,
+        // then faded in over nothing.
+        gone->free();
+        dying.erase(id);
+        fades.erase(id);
+        redrawn = true;
+    }
     ChunkOutput *old = loaded_chunk.getptr(id);
     if (old) {
-        // Loaded again: the sets don't change, but its new rows hide nothing yet.
+        // Loaded again: the sets don't change, but its new rows hide nothing yet (with the fade on, they are pending).
         old->free();
         *old = new_output;
-        if (stalled.has(id)) {
+        if (stalled.has(id) || fade_ms > 0) {
             coverage_changed.insert(id);
         }
         return;
+    }
+
+    if (fade_ms > 0) {
+        // Not drawn yet (the emit pass wrote it pending): it fades in from the next tick, with what it replaces.
+        if (!redrawn) {
+            fades[id] = ChunkFade{ 0, 0, PageFormat::FADE_PENDING };
+            fade_pending.push_back(id);
+        }
+        coverage_changed.insert(id); // its header: pending, or drawn (a dying copy's)
     }
 
     if (dirty_chunk.erase(id)) {
@@ -160,7 +182,15 @@ int64_t VoxelState::verify_against_full() {
 void VoxelState::destroy_marked() {
     for (const auto &kv : to_destroy_chunk) {
         ChunkOutput output = kv.second;
-        output.free();
+        const ChunkFade *fade = fades.getptr(kv.first);
+        if (fade_ms > 0 && output.quad_count > 0 && !(fade && (fade->flags & PageFormat::FADE_PENDING) != 0)) {
+            dying.insert(kv.first, output); // drawn: it fades out from the next tick
+            fade_died.push_back(kv.first);
+            stats.fades_dying++;
+        } else {
+            output.free();
+            fades.erase(kv.first);
+        }
         loaded_chunk.erase(kv.first);
         leaving.erase(kv.first);
         // No dirty chunk has it as anchor (update_destroy's split rule), so no anchor changes.
@@ -174,11 +204,11 @@ void VoxelState::destroy_marked() {
 void VoxelState::push_coverage() {
     int64_t written = 0;
     for (const ChunkId &id : coverage_changed) {
-        const ChunkOutput *output = loaded_chunk.getptr(id);
+        const ChunkOutput *output = find_output(id);
         if (!output || !output->owner || output->quad_count == 0) {
             continue;
         }
-        output->owner->set_hidden(*output, hidden_mask(id));
+        output->owner->set_header(*output, hidden_mask(id), fade_header(id));
         written++;
     }
     coverage_changed.clear();
@@ -187,8 +217,270 @@ void VoxelState::push_coverage() {
 }
 
 uint64_t VoxelState::hidden_mask(const ChunkId &p_loaded) const {
+    if (fade_ms > 0) {
+        const ChunkFade *fade = fades.getptr(p_loaded);
+        return fade ? fade->shown_hidden : 0;
+    }
     const Stall *stall = stalled.getptr(p_loaded);
     return stall ? stall->hidden() : 0;
+}
+
+VoxelState::FadeAudit VoxelState::audit_fade(int p_max_examples) const {
+    FadeAudit audit;
+    auto drawn = [&](const ChunkId &p_id) {
+        const ChunkFade *fade = fades.getptr(p_id);
+        return !fade || (fade->flags & PageFormat::FADE_PENDING) == 0;
+    };
+    // Per chunk, the sub-cubes its drawn loaded descendants (empty ones too: nothing to draw there) cover.
+    ov::HashMap<ChunkId, uint64_t, Vector3i64Hasher> below;
+    for (const auto &kv : loaded_chunk) {
+        if (!drawn(kv.first)) {
+            continue;
+        }
+        ChunkId a = kv.first;
+        for (int lod = ChunkMath::get_lod(a) + 1; lod <= loaded_chunk.max_lod; lod++) {
+            a = ChunkMath::get_parent_from_child(a);
+            below[a] |= ChunkMath::subcube_bits(a, kv.first);
+        }
+    }
+    // The nearest drawn loaded ancestor drawing the region (its sub-cube neither hidden nor fading out).
+    auto drawn_over = [&](const ChunkId &p_id) {
+        ChunkId a = p_id;
+        for (int lod = ChunkMath::get_lod(a) + 1; lod <= loaded_chunk.max_lod; lod++) {
+            a = ChunkMath::get_parent_from_child(a);
+            if (!loaded_chunk.has(a) || !drawn(a)) {
+                continue;
+            }
+            const ChunkFade *fade = fades.getptr(a);
+            const uint64_t gone = fade ? fade->shown_hidden | fade->out_mask : 0;
+            const uint64_t bits = ChunkMath::subcube_bits(a, p_id);
+            if ((gone & bits) != bits) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto describe = [&](std::vector<ov::str> &r_examples, const char *p_kind, const ChunkId &p_id, uint64_t p_out, uint64_t p_below) {
+        if (int(r_examples.size()) >= p_max_examples) {
+            return;
+        }
+        const ChunkFade *fade = fades.getptr(p_id);
+        const Stall *stall = stalled.getptr(p_id);
+        int pending_below = 0;
+        int dirty_below = 0;
+        const int lod = ChunkMath::get_lod(p_id);
+        const int64_t half = int64_t(1) << lod;
+        auto inside = [&](const ChunkId &p_c) {
+            return ChunkMath::get_lod(p_c) < lod && std::abs(p_c.x - p_id.x) < half && std::abs(p_c.y - p_id.y) < half && std::abs(p_c.z - p_id.z) < half;
+        };
+        for (const auto &kv : loaded_chunk) {
+            pending_below += inside(kv.first) && !drawn(kv.first) ? 1 : 0;
+        }
+        for (const ChunkId &id : dirty_chunk) {
+            dirty_below += inside(id) ? 1 : 0;
+        }
+        const ChunkOutput *output = loaded_chunk.getptr(p_id);
+        r_examples.push_back(ov::format("%s chunk (%d, %d, %d) lod %d, %d quads: out %x, covered below %x, flags %d, hidden %x, scanned %d, "
+                                        "stalled %d (waiting %x), below it %d pending, %d dirty",
+                p_kind, p_id.x, p_id.y, p_id.z, lod, output ? int64_t(output->quad_count) : int64_t(-1), p_out, p_below, fade ? fade->flags : 0, fade ? fade->shown_hidden : 0,
+                scanned_chunk->has(p_id) ? 1 : 0, stall ? 1 : 0, stall ? stall->waiting : 0, pending_below, dirty_below));
+    };
+    // A chunk fading in pairs with an ancestor still drawing its region (whole or fading out) or with chunks below it
+    // (drawn, dying, fading out).
+    ov::HashSet<ChunkId, Vector3i64Hasher> under;
+    auto mark_under = [&](const ChunkId &p_id) {
+        ChunkId a = p_id;
+        for (int lod = ChunkMath::get_lod(a) + 1; lod <= loaded_chunk.max_lod; lod++) {
+            a = ChunkMath::get_parent_from_child(a);
+            under.insert(a);
+        }
+    };
+    for (const auto &kv : dying) {
+        mark_under(kv.first);
+    }
+    for (const auto &kv : loaded_chunk) {
+        if (drawn(kv.first)) {
+            mark_under(kv.first);
+        }
+    }
+    for (const auto &kv : fades) {
+        const ChunkOutput *output = loaded_chunk.getptr(kv.first);
+        if ((kv.second.flags & PageFormat::FADE_IN) == 0 || !output || output->quad_count == 0 || under.has(kv.first)) {
+            continue; // an empty chunk fades in nothing
+        }
+        bool over = false;
+        ChunkId a = kv.first;
+        for (int lod = ChunkMath::get_lod(a) + 1; lod <= loaded_chunk.max_lod && !over; lod++) {
+            a = ChunkMath::get_parent_from_child(a);
+            const ChunkFade *fade = fades.getptr(a);
+            const bool drawing = (loaded_chunk.has(a) && drawn(a)) || dying.has(a);
+            over = drawing && ((fade ? fade->shown_hidden : 0) & ChunkMath::subcube_bits(a, kv.first)) != ChunkMath::subcube_bits(a, kv.first);
+        }
+        if (!over) {
+            audit.unpaired_in++;
+            describe(audit.in_examples, "fading-in", kv.first, 0, 0);
+        }
+    }
+    for (const auto &kv : fades) {
+        const uint64_t out = kv.second.out_mask;
+        if (out == 0) {
+            continue;
+        }
+        const uint64_t *b = below.getptr(kv.first);
+        const uint64_t covered = b ? *b : 0;
+        if (dying.has(kv.first)) {
+            if (covered != ~uint64_t(0) && !drawn_over(kv.first)) {
+                audit.unpaired_dying++;
+            }
+        } else if (const ChunkOutput *output = loaded_chunk.getptr(kv.first);
+                output && output->quad_count > 0 && (out & ~covered) != 0 && !drawn_over(kv.first)) {
+            audit.unpaired_loaded++;
+            describe(audit.examples, "loaded", kv.first, out, covered);
+        }
+    }
+    return audit;
+}
+
+PageFormat::FadeHeader VoxelState::fade_header(const ChunkId &p_chunk) const {
+    const ChunkFade *fade = fades.getptr(p_chunk);
+    PageFormat::FadeHeader h;
+    if (fade && (fade->flags != 0 || fade->out_mask != 0)) {
+        h.stamp = fade_stamp;
+        h.flags = fade->flags;
+        h.out_mask = fade->out_mask;
+    }
+    return h;
+}
+
+ChunkOutput *VoxelState::find_output(const ChunkId &p_chunk) {
+    ChunkOutput *output = loaded_chunk.getptr(p_chunk);
+    return output ? output : dying.getptr(p_chunk);
+}
+
+uint64_t VoxelState::_fade_target(const ChunkId &p_loaded, const ChunkFade &p_fade) const {
+    if (const Stall *stall = stalled.getptr(p_loaded)) {
+        return stall->hidden();
+    }
+    return scanned_chunk->has(p_loaded) ? 0 : p_fade.shown_hidden | p_fade.out_mask;
+}
+
+void VoxelState::_fade_changed(const ChunkId &p_chunk, ChunkFade &p_fade) {
+    coverage_changed.insert(p_chunk);
+    if (p_fade.idle()) {
+        fades.erase(p_chunk);
+    }
+}
+
+void VoxelState::update_fade(uint32_t p_now) {
+    if (fade_ms == 0) {
+        return;
+    }
+    // Every frame: what the rule needs drawn again (a dirty chunk waits on it, or the chunk is back in the scan) is.
+    for (const ChunkId &id : fade_check) {
+        ChunkFade *fade = loaded_chunk.has(id) ? fades.getptr(id) : nullptr;
+        if (!fade) {
+            continue;
+        }
+        const uint64_t target = _fade_target(id, *fade);
+        if (((fade->shown_hidden | fade->out_mask) & ~target) != 0) {
+            fade->shown_hidden &= target;
+            fade->out_mask &= target;
+            _fade_changed(id, *fade);
+        }
+    }
+    const uint32_t tick = p_now / fade_ms;
+    if (tick == fade_tick) {
+        return;
+    }
+    fade_tick = tick;
+    fade_stamp = uint16_t(tick * fade_ms);
+    // The last tick's fades end: faded in, drawn; faded out, hidden; dying, freed.
+    for (const ChunkId &id : fade_active) {
+        ChunkFade *fade = fades.getptr(id);
+        if (!fade) {
+            continue;
+        }
+        if (ChunkOutput *output = dying.getptr(id); output && fade->out_mask == ~uint64_t(0)) {
+            output->free();
+            dying.erase(id);
+            fades.erase(id);
+            continue;
+        }
+        fade->flags &= ~PageFormat::FADE_IN;
+        fade->shown_hidden |= fade->out_mask;
+        fade->out_mask = 0;
+        _fade_changed(id, *fade);
+    }
+    fade_active.clear();
+    // This tick's: everything that changed since starts at once, so each side of a swap has the other's stamp. A
+    // chunk fading in pairs with the sub-cubes it covers of its nearest drawn ancestor (fade_paired).
+    fade_paired.clear();
+    for (const ChunkId &id : fade_pending) {
+        ChunkFade *fade = fades.getptr(id);
+        if (!fade || (fade->flags & PageFormat::FADE_PENDING) == 0) {
+            continue;
+        }
+        ChunkId drawn = id;
+        while (loaded_chunk.find_ancestor(drawn) >= 0) {
+            const ChunkFade *above = fades.getptr(drawn);
+            if (!above || (above->flags & PageFormat::FADE_PENDING) == 0) {
+                fade_paired[drawn] |= ChunkMath::subcube_bits(drawn, id);
+                break;
+            }
+        }
+        fade->flags = PageFormat::FADE_IN;
+        fade_active.push_back(id);
+        coverage_changed.insert(id);
+        stats.fades_started++;
+    }
+    fade_pending.clear();
+    for (const ChunkId &id : fade_check) {
+        if (!loaded_chunk.has(id)) {
+            continue;
+        }
+        // Only over what fades in this tick: a sub-cube the rule hides with nothing landed in it (nothing scanned there,
+        // or its chunks empty) keeps drawing until a replacement lands or the chunk dies (then it fades out whole).
+        ChunkFade *existing = fades.getptr(id);
+        const uint64_t done = existing ? existing->shown_hidden | existing->out_mask : 0;
+        const uint64_t wanted = _fade_target(id, existing ? *existing : ChunkFade()) & ~done;
+        const uint64_t *paired = fade_paired.getptr(id);
+        const uint64_t start = wanted & (paired ? *paired : 0);
+        if ((wanted & ~start) != 0) {
+            fade_retry.push_back(id);
+        }
+        if (start == 0) {
+            continue;
+        }
+        ChunkFade &fade = fades[id];
+        fade.out_mask |= start;
+        fade_active.push_back(id);
+        stats.fades_started++;
+        _fade_changed(id, fade);
+    }
+    fade_check.clear();
+    for (const ChunkId &id : fade_retry) {
+        fade_check.insert(id); // what it still hides unpaired: checked again at every tick
+    }
+    fade_retry.clear();
+    for (const ChunkId &id : fade_died) {
+        if (!dying.has(id)) {
+            continue;
+        }
+        ChunkFade &fade = fades[id];
+        fade.flags = 0;
+        fade.out_mask = ~uint64_t(0);
+        fade_active.push_back(id);
+        coverage_changed.insert(id);
+        stats.fades_started++;
+    }
+    fade_died.clear();
+}
+
+void VoxelState::free_dying() {
+    for (auto &kv : dying) {
+        kv.second.free();
+    }
+    dying.clear();
 }
 
 int64_t VoxelState::hidden_subcubes() const {
@@ -222,6 +514,16 @@ void VoxelState::clear() {
     stalled.clear();
     coverage_changed.clear();
     leaving.clear();
+    fades.clear();
+    dying.clear();
+    fade_tick = 0;
+    fade_stamp = 0;
+    fade_pending.clear();
+    fade_check.clear();
+    fade_died.clear();
+    fade_active.clear();
+    fade_paired.clear();
+    fade_retry.clear();
     set_max_lod(max_lod);
 }
 
@@ -258,6 +560,9 @@ void VoxelState::_stall_add(const ChunkId &p_loaded, const ChunkId &p_dirty, int
     }
     if (after != before) {
         coverage_changed.insert(p_loaded);
+        if (fade_ms > 0) {
+            fade_check.insert(p_loaded);
+        }
     }
 }
 

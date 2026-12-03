@@ -55,8 +55,8 @@ float angle_deg(const godot::Vector3 &p_a, const godot::Vector3 &p_b) {
 } // namespace
 
 TEST_CASE("PageFormat: layout constants") {
-    CHECK(TEX_WIDTH == 259);
-    CHECK(ROW_BYTES == 259 * 8);
+    CHECK(TEX_WIDTH == 261);
+    CHECK(ROW_BYTES == 261 * 8);
     CHECK(pos_frac_bits(32) == 8);
     CHECK(pos_scale(32) == 256.0f);
     CHECK(pos_frac_bits(16) == 9);
@@ -119,12 +119,55 @@ TEST_CASE("PageFormat: the coverage texel holds the hidden mask, flagged in the 
     row_data[COVERAGE_TEXEL * TEXEL_CHANNELS] = 1;
     CHECK(header_hidden(row_data.data()) == 0);
     CHECK(COVERAGE_TEXEL < HEADER_TEXELS);
-    CHECK(godot_str(glsl_decode()).contains("& ~PAGE_COVERAGE_FLAG"));
+    CHECK(godot_str(glsl_decode()).contains("& ~PAGE_PALETTE_WORD_FLAGS"));
     CHECK(Subcube::bit(1, 0, 0) == 1);
     CHECK(Subcube::bit(0, 1, 0) == Subcube::AXIS);
     CHECK(Subcube::bit(Subcube::AXIS - 1, Subcube::AXIS - 1, Subcube::AXIS - 1) == 63);
     // The GLSL test reads the same bit.
     CHECK(godot_str(glsl_decode()).contains("uint bit = s.x + PAGE_COVERAGE_AXIS * (s.y + PAGE_COVERAGE_AXIS * s.z);"));
+}
+
+TEST_CASE("PageFormat: the fade texels hold the stamp, the flags and the sub-cubes fading out") {
+    std::vector<uint16_t> row_data(TEX_WIDTH * TEXEL_CHANNELS, 0);
+    CHECK(header_fade(row_data.data()) == FadeHeader()); // a fresh or killed row: drawn
+    FadeHeader f;
+    f.stamp = 0xFEDC;
+    f.flags = FADE_IN;
+    f.out_mask = 0x8000'0000'0001'00A5ull;
+    // What rt_set_header writes: texels 1..4 in one run.
+    uint16_t texels[HEADER_WRITE_TEXELS * TEXEL_CHANNELS];
+    encode_coverage(texels, -2147483647, 0x12345670u, 5, true); // FADE_FLAG set: masked out of the palette block
+    encode_fade(texels + (FADE_TEXEL - HEADER_WRITE_FIRST) * TEXEL_CHANNELS, f);
+    std::copy(texels, texels + HEADER_WRITE_TEXELS * TEXEL_CHANNELS, row_data.begin() + HEADER_WRITE_FIRST * TEXEL_CHANNELS);
+    CHECK(header_fade(row_data.data()) == f);
+    CHECK(header_hidden(row_data.data()) == 5);
+    CHECK(header_palette(row_data.data()) == 0x12345670u);
+    CHECK(FADE_TEXEL + FADE_TEXELS == HEADER_TEXELS);
+    const String glsl = godot_str(glsl_decode());
+    CHECK(glsl.contains(vformat("const uint PAGE_FADE_TEXEL = %du;", FADE_TEXEL)));
+    // The emit pass writes a fresh chunk pending; the fade's out mask is read like the coverage mask.
+    CHECK(godot_str(glsl_encode()).contains("uvec4(0u, PAGE_FADE_PENDING, 0u, 0u)"));
+    CHECK(godot_str(glsl_encode()).contains("palette_block | PAGE_FADE_FLAG"));
+    CHECK(godot_str(glsl_fade()).contains("page_subcube_hidden(out_mask, s)"));
+}
+
+TEST_CASE("PageFormat: the fade's dither is complementary: a pixel is drawn by exactly one side at any progress") {
+    // page_fade_keep's 4x4 Bayer threshold, transcribed: every threshold once, so the drawn share is the progress.
+    int seen = 0;
+    for (uint32_t y = 0; y < 4; y++) {
+        for (uint32_t x = 0; x < 4; x++) {
+            const uint32_t b = ((x ^ y) & 1u) << 3u | (y & 1u) << 2u | ((x ^ y) & 2u) | (y & 2u) >> 1u;
+            seen |= 1 << b;
+            for (float f = 0.0f; f <= 1.0f; f += 1.0f / 64.0f) {
+                const float h = (float(b) + 0.5f) / 16.0f;
+                const bool in = h < f && h >= 0.0f; // the side fading in, at (f, 0)
+                const bool out = h < 1.0f && h >= f; // the side fading out, at (1, f)
+                CHECK(in != out);
+            }
+        }
+    }
+    CHECK(seen == 0xFFFF);
+    CHECK(godot_str(glsl_fade()).contains("uint b = ((p.x ^ p.y) & 1u) << 3u | (p.y & 1u) << 2u | ((p.x ^ p.y) & 2u) | (p.y & 2u) >> 1u;"));
 }
 
 TEST_CASE("PageFormat: position, palette and normal fields don't leak into each other") {

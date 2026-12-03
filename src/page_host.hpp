@@ -67,6 +67,9 @@ public:
     // The materials' parameters (Material::Library::make_image), read by id through the chunks' palettes.
     virtual void set_materials(const Material::Library::Image &p_image) = 0;
     virtual void set_debug_view(int p_view) = 0;
+    // The LOD fade (VoxelState): the fade clock now (ms, wrapping) and the fade's duration (ms, 0: off, the rows' fade
+    // headers ignored), every frame.
+    virtual void set_fade(uint32_t p_now_ms, uint32_t p_duration_ms) = 0;
 
     // ---- device thread (after the create_page it follows) ----
     // Page p_page's texture, made by the core: the host samples it. Returns the page's indirect command buffer on the

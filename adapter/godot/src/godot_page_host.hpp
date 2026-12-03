@@ -35,6 +35,7 @@ public:
     void set_decode(const PageDecode &p_decode) override;
     void set_materials(const Material::Library::Image &p_image) override;
     void set_debug_view(int p_view) override;
+    void set_fade(uint32_t p_now_ms, uint32_t p_duration_ms) override;
 
     ov::gpu::Buffer rt_attach_page(int p_page, ov::gpu::Texture p_texture) override;
     void rt_detach_page(int p_page) override;
@@ -61,6 +62,7 @@ private:
     godot::Dictionary material_params;
     PageDecode decode; // the last set_decode's
     bool has_decode = false;
+    uint32_t fade_ms = 0; // the last set_fade's duration
     godot::Ref<godot::ImageTexture> material_texture; // material_tex (a material param holds its RID only)
     std::vector<Page> pages;
     std::vector<PageRT> rt_pages;
@@ -72,6 +74,9 @@ private:
         godot::RID instance;
     };
     SeaPass sea; // invalid RIDs while off
+
+    // The page shader's code, with the LOD fade's discard or without (set_fade turns it on).
+    void _set_shader_code(bool p_fade);
 
     ~GodotPageHost() override = default;
 };

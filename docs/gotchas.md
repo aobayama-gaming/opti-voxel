@@ -40,7 +40,7 @@ Engine, GPU and float traps that already cost a debugging session each.
   blocks: only call it on the render thread.
 - `texture_update` of one texture several times in a frame, each followed by a `texture_copy` out of it: the copies
   read the last contents (measured: the coverage masks of a multi-round flush went to the wrong rows, the hidden quads
-  mostly never showed). One staging texture per upload within a frame (`QuadPagePool::rt_set_hidden`).
+  mostly never showed). One staging texture per upload within a frame (`QuadPagePool::rt_set_header`).
 - Many MB of `texture_get_data_async` in one frame crashes 4.6.3 (download staging overflow):
   throttle readbacks (the auditor does 2 pages per frame).
 - An interrupted scons (session moved, killed shell) can leave 0-byte `.os` files that scons later

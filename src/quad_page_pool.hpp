@@ -76,10 +76,14 @@ public:
     void rt_kill_range(int p_page, uint32_t p_offset, uint32_t p_count);
     // Copies p_rows groups (texture rows) from one page to another (different) page.
     void rt_copy_rows(int p_src_page, int p_dst_page, uint32_t p_src_row, uint32_t p_dst_row, uint32_t p_rows);
-    // Writes header texels 1 and 2 (PageFormat::encode_coverage) of chunks' rows: (page, first row, rows, 64-bit mask,
-    // z low word | palette << 32) per chunk. A chunk's rows are at most a page's.
-    static constexpr int HIDDEN_WRITE_WORDS = 5;
-    void rt_set_hidden(const std::vector<int64_t> &p_writes);
+    // Header texels HEADER_WRITE_FIRST.. (PageFormat::encode_coverage, encode_fade) of a chunk's rows, the same in each.
+    struct HeaderWrite {
+        int page = -1;
+        uint32_t first_row = 0;
+        uint32_t rows = 0; // at most a page's
+        uint16_t texels[PageFormat::HEADER_WRITE_TEXELS * PageFormat::TEXEL_CHANNELS] = {};
+    };
+    void rt_set_header(const std::vector<HeaderWrite> &p_writes);
 
 private:
     struct Page {
@@ -107,10 +111,10 @@ private:
     // device thread only
     std::vector<PageRT> rt_pages;
     ov::gpu::Texture rt_zero_texture;
-    // Header texels 1 and 2 per row, a page's rows tall, one per round of an rt_set_hidden call (created on demand):
-    // filled whole from rt_hidden_bytes, then each chunk's run is copied into its rows.
-    std::vector<ov::gpu::Texture> rt_hidden_staging;
-    std::vector<uint16_t> rt_hidden_texels;
+    // Header texels 1..5 per row, a page's rows tall, one per round of an rt_set_header call (created on demand):
+    // filled whole from rt_header_texels, then each chunk's run is copied into its rows.
+    std::vector<ov::gpu::Texture> rt_header_staging;
+    std::vector<uint16_t> rt_header_texels;
 
     int _create_page(int p_index = -1);
     int64_t _alive_pages() const { return int64_t(pages.size()) - int64_t(trimmed_pages.size()); } // with resources

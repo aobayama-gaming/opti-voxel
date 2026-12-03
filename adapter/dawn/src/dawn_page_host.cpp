@@ -39,8 +39,8 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 view_up; // its up, times the tangent of half the vertical one
     vec4 shadow; // x: 1 on; y: normal offset (metres); z: a texel in uv
     vec4 look; // x: 1 graded (a LUT); y: the sky light's energy; z: the sky's exposure
-    ivec4 ints; // skirt_size, debug_view
-    vec4 floats; // pos_scale, voxel_size, time (seconds)
+    ivec4 ints; // skirt_size, debug_view, the LOD fade's clock (ms, its bits) and duration (ms, 0: off)
+    vec4 floats; // pos_scale, voxel_size, time (seconds), 1 in the shadow pass
 };
 )glsl";
 
@@ -59,16 +59,22 @@ ivec3 shade_origin_voxel() {
 float shade_voxel_m() {
     return floats.y;
 }
+
+uvec4 page_texel(ivec2 texel) {
+    return texelFetch(quad_tex, texel, 0);
+}
 )glsl";
 
 // Corners decoded like Godot's page shader (godot_page_host.cpp) through the same PageFormat functions; a quad whose 4
-// corners lie in hidden coverage sub-cubes collapses to a point. The quad's materials as Godot's: from corner A.
+// corners lie in hidden coverage sub-cubes collapses to a point. The quad's materials as Godot's: from corner A. The LOD
+// fade as Godot's; the shadow pass has no fragment stage, so there a fading quad switches at half its fade.
 constexpr const char VERTEX_SHADER[] = R"glsl(
 layout(location = 0) out vec3 v_normal;
 layout(location = 1) out vec3 v_world;
 layout(location = 2) flat out int v_lod;
 layout(location = 3) out vec2 v_quad_uv;
 layout(location = 4) flat out ivec2 v_materials;
+layout(location = 5) flat out vec2 v_fade;
 
 void main() {
     int vertex = gl_VertexIndex;
@@ -96,6 +102,12 @@ void main() {
             world = chunk_min;
         }
     }
+    v_fade = page_quad_fade(h1, group, int(HEADER_TEXELS) + (vertex & ~3), pos_scale, skirt_size, voxel_dim, uint(ints.z), uint(ints.w));
+    // The shadow pass has no fragment stage to dither: each side casts over half the fade (x < 0.5, y < 0.5: exactly one).
+    float cut = floats.w > 0.5 ? 0.5 : 0.0;
+    if (v_fade.x <= 0.0 || v_fade.x < cut || v_fade.y >= 1.0 - cut) {
+        world = chunk_min;
+    }
     int corner = vertex % 4; // base quad corners A, B, C, D
     v_materials = ivec2(0);
     if (corner == 0) {
@@ -118,6 +130,7 @@ layout(location = 1) in vec3 v_world;
 layout(location = 2) flat in int v_lod;
 layout(location = 3) in vec2 v_quad_uv;
 layout(location = 4) flat in ivec2 v_materials;
+layout(location = 5) flat in vec2 v_fade;
 layout(location = 0) out vec4 out_color;
 
 const vec3 UP = vec3(0.0, 1.0, 0.0);
@@ -157,6 +170,10 @@ void main() {
         color = mix(color, fog_color(dir, sky_color(dir)), 1.0 - exp2(-d / camera.w));
     }
     out_color = vec4(display_color(color), 1.0);
+    // Last (the derivatives above need the whole quad of pixels): the LOD fade's dither (page_format.hpp).
+    if (v_fade != vec2(1.0, 0.0) && !page_fade_keep(v_fade, gl_FragCoord.xy)) {
+        discard;
+    }
 }
 )glsl";
 
@@ -217,7 +234,7 @@ bool in_shadow_map(const RenderBox &p_box, const float p_m[16], float p_half_m) 
 DawnPageHost::DawnPageHost(DawnDevice &p_device, wgpu::TextureFormat p_color_format) :
         device(p_device) {
     const wgpu::Device &dev = device.get_context().device;
-    const std::string common = std::string(GLSL_HEADER) + PageFormat::glsl_decode() + Material::glsl_constants() + FRAME_BLOCK + PAGE_TEXTURES + PageShading::glsl();
+    const std::string common = std::string(GLSL_HEADER) + PageFormat::glsl_decode() + Material::glsl_constants() + FRAME_BLOCK + PAGE_TEXTURES + PageFormat::glsl_fade() + PageShading::glsl();
     const std::string look = SkyGLSL::glsl() + LookGLSL::glsl();
     const wgpu::ShaderModule vs = make_render_module(dev, common + VERTEX_SHADER, ShaderStage::VERTEX);
     const wgpu::ShaderModule fs = make_render_module(dev, common + LookGLSL::declarations(3) + look + FRAGMENT_SHADER, ShaderStage::FRAGMENT);
@@ -381,6 +398,8 @@ DawnPageHost::FrameUniforms DawnPageHost::_frame_uniforms(const PageView &p_view
     put(u.look, Float3{ graded ? 1.0f : 0.0f, p_view.sky_energy, p_view.sky_exposure }, 0.0f);
     u.ints[0] = decode.skirt_size;
     u.ints[1] = debug_view;
+    u.ints[2] = int32_t(fade_now);
+    u.ints[3] = int32_t(fade_ms);
     u.floats[0] = decode.pos_scale;
     u.floats[1] = decode.voxel_size;
     u.floats[2] = p_view.time_s;
@@ -416,6 +435,7 @@ void DawnPageHost::encode_shadow(const wgpu::CommandEncoder &p_encoder, const Pa
     }
     FrameUniforms u = _frame_uniforms(p_view, p_view.view_proj);
     std::memcpy(u.view_proj, u.shadow_proj, sizeof(u.view_proj)); // the sun's view
+    u.floats[3] = 1.0f; // the shadow pass (no fragment stage: the LOD fade switches at half)
     device.get_context().queue.WriteBuffer(shadow_uniforms, 0, &u, sizeof(u));
     wgpu::RenderPassDepthStencilAttachment depth{};
     depth.view = shadow_view;
@@ -556,6 +576,11 @@ void DawnPageHost::set_materials(const Material::Library::Image &p_image) {
 
 void DawnPageHost::set_debug_view(int p_view) {
     debug_view = p_view;
+}
+
+void DawnPageHost::set_fade(uint32_t p_now_ms, uint32_t p_duration_ms) {
+    fade_now = p_now_ms;
+    fade_ms = p_duration_ms;
 }
 
 gpu::Buffer DawnPageHost::rt_attach_page(int p_page, gpu::Texture p_texture) {

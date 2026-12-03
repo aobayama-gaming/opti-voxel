@@ -107,7 +107,8 @@ Every check tool in detail. The short list of what to run when is in `CLAUDE.md`
   2026-10-23 and its ranked causes: `docs/forest-1m-profile.md`.
 - `bench.gd --scenario=approach`: loads 1,500 m above and 2 km behind the start (`--approach_from`, `--approach_out`,
   along -X), flies straight to it in `--approach_seconds=20` without waiting, then settle / steady;
-  `--approach_shots=DIR` saves a shot per second in the run's `--view` (run it twice for shaded | LOD).
+  `--approach_shots=DIR` saves a shot per second in the run's `--view` (run it twice for shaded | LOD). `--approach_cycles=N`
+  flies in, out, in... N legs (a triangle wave: the camera turning back up and down, `approach_NNN_Ss.png` shots).
 - `--audit=1`: reads every page back and classifies all drawn slots
   (live / dead_zero / stale / partial / broken). Anything but live/dead_zero is a bug. Also writes a
   per-chunk mesh digest (quad count + order-independent hash of the chunk-local corners) to
@@ -126,11 +127,14 @@ Every check tool in detail. The short list of what to run when is in `CLAUDE.md`
 - Hole hunting: run the main scene with `godot --path adapter/godot/project -- --marks=DIR`; H saves the camera
   pose, a screenshot, the chunk counts and a discovery audit to `DIR/marks.jsonl` (closing the window
   saves a last pose); F5 saves the live instance edits (the digs) to `user://<world>.edits.json`, which a world file's
-  `"edits"` loads. Replay a mark with `bench.sh --cam_pos=... --pitch=... --yaw=... --lod_error=4`.
+  `"edits"` loads. Replay a mark with `bench.sh --cam_pos=... --pitch=... --yaw=... --lod_error=4`. R records the
+  viewport frame by frame (half size) and the pose of each frame to `DIR/rec_NNN/` until pressed again
+  (`debug/frame_recorder.gd`): for what one screenshot misses (a flicker, a chunk wrong for a few frames).
 - `--view=N` debug views: 1 normals, 2 LOD, 3 page, 4 wireframe, 5 chunk, 6 group, 7 quad index,
   8 faceted (clay, per-triangle normals: crisp creases; the shapes scene starts in it), 9 material (palette ids),
   10 / 11 the bark seam probe (raw bytes, `bench.gd --probe`), 12 biome (each material's debug colour: a climate's
-  biomes; B toggles it in the player), 13 coverage (hidden quads magenta, see Coverage). The player's `--spawn=U,V`
+  biomes; B toggles it in the player), 13 coverage (hidden quads magenta, see Coverage), 14 LOD fade (chunks fading in
+  cyan, fading out magenta; `--lod_fade=S`, docs/discovery-lod.md). The player's `--spawn=U,V`
   (metres along the base's tangent plane, `VoxelTerrain.get_tangent_position`) starts it above that point.
 - `res://debug/spike.tscn` (`QuadPoolSpike` over the core's `QuadPoolCheck`): isolated test of the GPU -> page path (write, indirect
   count, kills) with CPU verification; run it after touching `QuadPagePool`.

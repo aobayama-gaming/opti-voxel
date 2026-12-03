@@ -100,7 +100,50 @@ Which chunks are scanned, loaded and dropped. Run `tools/discovery_audit.sh` aft
   recompute); `hidden_mask` = the sub-cubes at 0. `push_coverage` (after compaction) hands the changed masks to the
   chunks' `ChunkReleaser` owner; the direct mesher writes them, at its next `process_queue`, into header texel 2 of
   the chunk's rows and flags them in texel 1's palette word (`PageFormat::COVERAGE_FLAG`: unflagged rows skip the
-  fetch; `QuadPagePool::rt_set_hidden`: a staging texture + `texture_copy`, since `texture_update` writes whole
+  fetch; `QuadPagePool::rt_set_header`: a staging texture + `texture_copy`, since `texture_update` writes whole
   layers), so kills, fresh pages and the emit pass clear it and compaction carries it. The page shader collapses a quad
   whose 4 corners all lie in hidden sub-cubes (overlap at the cut, never a gap). View 13 draws the hidden quads
   magenta and the stalled chunks' still drawn ones orange. `destroy.coverage_*` in the stats.
+- LOD fade (`World::Settings::lod_fade_s`, `VoxelTerrain.lod_fade_s`, `--lod_fade=S`; 0 = off, the swaps above in one
+  frame): a chunk and what it replaces cross-fade over S seconds with a dithered blend instead of popping. The state of
+  the art for discrete LODs of opaque geometry (Unity's LOD cross-fade, Unreal's dithered LOD transition, Godot's
+  visibility-range fade, godot_voxel's `lod_fade_duration`): both sides drawn during the fade, a fixed screen-space
+  threshold (4x4 Bayer on the pixel, time-invariant, so FSR 2 resolves it) and complementary tests, the side fading in
+  keeps `h < f`, the side fading out `h >= f`, so every pixel is drawn by exactly one of them. Geomorphing doesn't fit
+  surface nets (no vertex correspondence between LODs).
+  - The fade is a layer over the destroy rule and its coverage, which decide what is drawn exactly as with the fade
+    off (the oracle and `--destroy_verify` don't know the fade). It only delays what they change: a landed chunk
+    (written `FADE_PENDING` by the emit pass) fades in, sub-cubes the coverage newly hides fade out and are hidden at the
+    end (`ChunkFade::shown_hidden` lags `Stall::hidden`), and chunks the rule destroys move to `VoxelState::dying` (out
+    of the loaded set, rows kept) and fade out whole before they are freed. Fades start on ticks of the fade's length
+    (`fade_ms`), so everything that changed since the last tick starts together: a chunk and what it replaces always
+    share a stamp (one 16-bit stamp per row, the complementary dither). The cost: a change waits up to a tick to start.
+    What the rule needs drawn again (a dirty chunk waits on a sub-cube, a split undone) is drawn at once.
+  - A sub-cube fades out only paired: with a chunk starting to fade in over it in the same tick (`fade_paired`: per
+    drawn chunk, the sub-cubes of the chunks fading in below it). The coverage also hides sub-cubes nothing replaces
+    yet (`Stall::hidden` = what no dirty chunk waits on); fading those out dithered the parent away over nothing, dots
+    through to the terrain behind while flying up and down. They stay drawn (`fade_retry`, checked again each tick)
+    until a chunk lands there or the parent dies, which costs a little more overlap than the rule alone.
+  - `VoxelState::update_fade(now)` runs once a frame after the destruction and compaction (World's fade clock, ms since
+    start); on a new tick, the last tick's fades end (sub-cubes hidden, dying chunks freed) and the next ones start.
+    Compaction moves dying chunks' rows too (`VoxelState::find_output`); a dying chunk meshed again is replaced by the
+    new copy. The headers go out with the coverage (`ChunkReleaser::set_header`, header texels 3 and 4,
+    `PageFormat::FadeHeader`: stamp, flags, the 64-bit mask of sub-cubes fading out) and are flushed in the same frame
+    (a re-meshed chunk's old rows are killed with compaction: a header a frame late left it missing for one).
+    `FADE_FLAG` in texel 1 marks the rows whose fade isn't drawn-whole, so the others cost the shader no fetch.
+  - The page shader (both adapters, `PageFormat::glsl_fade()`: `page_quad_fade` / `page_fade_keep`, over the adapter's
+    `page_texel`): per quad, the chunk's fade-in, and its fade-out when each of its 4 corners is in a sub-cube hidden or
+    fading out (coverage's rule for hiding it); a quad pending or faded out collapses in the vertex stage, a fading one
+    discards its fragments by the dither, last. Godot compiles the discard only while the fade is on (a shader that can
+    discard loses early depth). Godot's shadow pass runs the same fragment test; Dawn's has no fragment stage, so its
+    fading quads switch at half the fade. View 14 draws what fades in cyan and what fades out magenta.
+    `destroy.fades_started`, `destroy.fades_dying`, `destroy.fading`, `destroy.dying` in the stats.
+  - `--destroy_verify=1` with the fade on also runs `VoxelState::audit_fade` every frame: a loaded chunk with quads
+    fading sub-cubes out with nothing drawn below or over them is an ERROR (the dither's holes); chunks fading in over
+    nothing go to the log (right at a load or where terrain comes into view, a bug elsewhere: a dying chunk meshed
+    again used to come back pending and fade in over nothing, the black chunks flying up and down; it is now drawn at
+    once).
+  - Tests: the randomized destroy test runs with and without the fade side by side: same destroy, headers follow the
+    state, every fade ends once the camera stops, almost no sub-cube fades out unpaired (< 1 in 1000 fades: a pair
+    whose new side died within the tick), overlaps (two LODs in one place outside cross-fades) within +15% of the rule
+    alone (measured -12..+10%) and holes ~+2% (the tick wait).

@@ -47,7 +47,7 @@ FLOW_TITLE = {
     "field": "field request",
     "kill": "page kills",
     "compact": "page compaction",
-    "hidden": "hidden sub-cubes",
+    "headers": "chunk headers (hidden sub-cubes, LOD fade)",
 }
 # Renderer and mesher GPU section names, as tools/profile_report.py reads them.
 GPU_LABEL = {
@@ -379,7 +379,7 @@ SYSTEM_TOKEN = {"terrain": "--c-terrain", "mesher": "--c-mesher", "discoverer": 
                 "table": "--c-table", "pool": "--c-pool", "field": "--c-field", "pages": "--c-pages",
                 "render": "--c-render", "gpu": "--c-render"}
 FLOW_TOKEN = {"scan": "--c-disc", "batch": "--c-mesher", "stream_job": "--c-stream", "field": "--c-field",
-              "kill": "--c-pages", "compact": "--c-pages", "hidden": "--c-pages"}
+              "kill": "--c-pages", "compact": "--c-pages", "headers": "--c-pages"}
 # Fonts, colour tokens (light, dark) and the page frame, shared with engine_structure.py. Opens a <style> block.
 THEME_HEAD = '''<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>
