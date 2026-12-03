@@ -72,6 +72,12 @@ struct VoxelState {
     // Destroyed by the rule (out of the loaded set) but still drawn: they fade out whole, then are freed.
     ChunkHashMap dying;
 
+    // LOD blend: false off. Otherwise each drawn chunk's header says which of its faces have a coarser chunk across them
+    // (ChunkBorders), for the page shader's normal blend.
+    bool lod_blend = false;
+    // The loaded chunks' borders (0s left out).
+    ov::HashMap<ChunkId, uint16_t, Vector3i64Hasher> borders;
+
     // The caller's frame counter (VoxelTerrain::_process), for the hand-off latency.
     uint64_t frame = 0;
 
@@ -98,6 +104,7 @@ struct VoxelState {
         LatencyHist handoff_frames;
         int64_t fades_started = 0; // chunks fading in, and chunks fading sub-cubes or all of themselves out
         int64_t fades_dying = 0; // destroyed chunks kept while they faded out
+        int64_t borders_changed = 0; // chunks whose border codes changed (LOD blend)
     } stats;
 
     // A new scan and the change from the previous one (see ScanDelta).
@@ -150,6 +157,12 @@ struct VoxelState {
     };
     FadeAudit audit_fade(int p_max_examples = 0) const;
 
+    // The LOD of the finest loaded chunk drawing the LOD0 point p_point (not pending, its sub-cube there not hidden),
+    // -1 if none: what ChunkBorders probes.
+    int drawn_lod_at(const ChunkId &p_point) const;
+    // drawn_lod_at(p_point) == p_lod, looking at p_lod first (usually not drawn there: one lookup).
+    bool drawn_lod_is(const ChunkId &p_point, int p_lod) const;
+
     // Frees the dying chunks at once (World::stop, with the loaded ones).
     void free_dying();
 
@@ -162,6 +175,9 @@ private:
     // Dirty chunk p_dirty anchored to (+1) or no longer anchored to (-1) loaded chunk p_loaded: its Stall, and
     // coverage_changed when its hidden mask changes.
     void _stall_add(const ChunkId &p_loaded, const ChunkId &p_dirty, int32_t p_delta);
+    // Recomputes the borders of the loaded chunks next to those whose drawing changed (coverage_changed, border_gone)
+    // and marks the ones that changed in coverage_changed.
+    void _update_borders();
     void _rescan_below(const ChunkId &p_loaded);
     // The fade: the tick of the fades running (fade clock / fade_ms) and its stamp (the clock's low 16 bits at its
     // start); the landed chunks waiting for the next tick; the loaded chunks whose hidden sub-cubes the rule changed,
@@ -176,6 +192,19 @@ private:
     // the chunks still hiding sub-cubes nothing paired yet.
     ov::HashMap<ChunkId, uint64_t, Vector3i64Hasher> fade_paired;
     std::vector<ChunkId> fade_retry;
+    // Chunks destroyed since push_coverage: their neighbours' borders change.
+    std::vector<ChunkId> border_gone;
+    // Per loaded chunk, what drawn_lod_at last saw of it (drawn or pending, its hidden sub-cubes): a header change that
+    // leaves it alone (a fade stamp, a re-mesh) moves no border, so _update_borders skips it.
+    struct DrawnState {
+        uint64_t hidden = 0;
+        bool drawn = false;
+        bool operator==(const DrawnState &p_o) const { return hidden == p_o.hidden && drawn == p_o.drawn; }
+    };
+    ov::HashMap<ChunkId, DrawnState, Vector3i64Hasher> border_seen;
+    DrawnState _drawn_state(const ChunkId &p_loaded) const;
+    // The LOD-p_lod chunk holding p_point is loaded and draws there (not pending, its sub-cube not hidden).
+    bool _draws_at(const ChunkId &p_point, int p_lod) const;
     // What the rule hides of a loaded chunk now: its stall's covered sub-cubes; none back in the scan; leaving and no
     // longer stalled (about to die), what it hides already.
     uint64_t _fade_target(const ChunkId &p_loaded, const ChunkFade &p_fade) const;

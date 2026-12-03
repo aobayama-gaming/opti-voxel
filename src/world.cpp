@@ -67,6 +67,9 @@ str World::Settings::validate() const {
     if (!(rebase_distance_m >= 0.0f)) {
         return "rebase_distance_m must be >= 0.";
     }
+    if (lod_blend_cells < 0 || lod_blend_cells > GPUDirectMesher::MAX_LOD_BLEND_CELLS) {
+        return ov::format("lod_blend_cells must be in [0, %d].", GPUDirectMesher::MAX_LOD_BLEND_CELLS);
+    }
     if (!(lod_fade_s >= 0.0f && lod_fade_s <= 10.0f)) {
         return "lod_fade_s must be in [0, 10].";
     }
@@ -179,6 +182,7 @@ bool World::start(const Projection &p_projection, const Hosts &p_hosts, const Fl
     state.set_max_lod(lod_numbers);
     state.verify = config.destroy_verify;
     state.fade_ms = uint32_t(std::lround(double(config.lod_fade_s) * 1000.0));
+    state.lod_blend = config.lod_blend_cells > 0; // the borders the page shader blends the coarse normals by
 
     OV_TRACE("world", "start_discoverer");
     chunk_discoverer = new ChunkDiscoverer();
@@ -204,7 +208,9 @@ bool World::start(const Projection &p_projection, const Hosts &p_hosts, const Fl
     {
         OV_TRACE("world", "start_mesher");
         direct_mesher = new GPUDirectMesher();
-        direct_mesher->initialize(sdf.get(), chunk_param, lod_numbers, hosts.device, hosts.pages, config.direct, std::exchange(reused_pages, nullptr));
+        GPUDirectMesher::Settings direct = config.direct;
+        direct.lod_blend_cells = config.lod_blend_cells;
+        direct_mesher->initialize(sdf.get(), chunk_param, lod_numbers, hosts.device, hosts.pages, direct, std::exchange(reused_pages, nullptr));
         direct_mesher->set_debug_view(config.debug_view);
     }
     last_dispatch_times = DispatchTimes(); // the new mesher's start from 0

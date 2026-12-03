@@ -52,12 +52,18 @@ public:
     static constexpr int MATERIAL_BINDING = 10;
     static constexpr int PALETTE_IMAGE_BINDING = 11;
     static constexpr int PALETTE_BATCH_BINDING = 12;
+    static constexpr int COARSE_BINDING = 13; // the cascade's coarse normals (CascadeGLSL::COARSE_BINDING's buffer)
+    static constexpr int MAX_LOD_BLEND_CELLS = 16; // Settings::lod_blend_cells' largest
     // A batch captures up to 10 GPU timestamps; Godot keeps 256 per frame by default
     // (debug/settings/profiler/max_timestamp_query_elements), shared with the renderer and the discoverer.
     static constexpr uint32_t MAX_BATCHES_PER_FRAME = 16;
 
     struct Settings {
         uint32_t batch_size = 128;
+        // LOD blend (World::Settings::lod_blend_cells, set by the world): corners within this many cells of a chunk face
+        // also store their normal on the LOD above (the cascade's coarse pass), which the page shader blends in toward a
+        // coarser neighbour. 0: off.
+        int lod_blend_cells = 0;
         uint32_t pages_per_batch = 16;
         // Pacing: batches dispatched per frame at most, and batches (mesh + audit) waiting for their
         // directory at most. A directory comes back 2 frames after its dispatch, so sustaining N batches
@@ -254,6 +260,7 @@ private:
     ov::gpu::Texture staging_texture;
     ov::gpu::Buffer buffer_status;
     ov::gpu::Buffer buffer_material; // per sample: its palette index (cascade level 0 -> vertex pass)
+    ov::gpu::Buffer buffer_coarse; // per sample: its normal on the LOD above, near the faces (cascade level 1 -> emit pass)
     ov::gpu::Buffer buffer_palette_batch; // the batch's PalettePool::place_batch payload
     // The instance table's buffers (archetype instances): records + the current batch's list.
     ov::gpu::Buffer buffer_table_records;

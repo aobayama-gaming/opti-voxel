@@ -12,6 +12,11 @@ v2, `docs/cascade-v2.md`) and the GPU passes (`src/cascade_glsl.*`, `src/level_g
   is flushed to 0 (without it a node carried far down makes denormals). 4 samples per wavelength (worst case 2.2% value
   error) was rejected. An 8-channel set (cross slopes from a `perlin3_cross`) cost 1.30x the GPU time of 4 against a
   1.15 threshold; it and its report tool are in git history.
+- **Coarse normals (the LOD blend).** With the meshers' `lod_blend_cells` on, a chunk's level 1 also runs, on its
+  points near the faces, the finish of a LOD L + 1 run (`level_run(p, m, true, ...)`: `last_code(L + 1)`, the bits a
+  LOD L + 1 chunk samples there) and the instance fold per sample at L + 1, and stores the normal
+  (`CascadeGLSL::glsl_coarse_buffer`, docs/discovery-lod.md "LOD blend"). The finish runs again because the channels
+  at L + 1 are not the output yet.
 - **CPU runs.** `Terrain::run(prog, box, lod)` runs a program from its top level down to Λ_lod over a box (level m: its
   inputs, the level above's live channels, subdivided and flushed, then level m's code); the last level runs
   `last_code(lod)`, the code of every level from lod down to 0, so the output (and the pick) exist there.

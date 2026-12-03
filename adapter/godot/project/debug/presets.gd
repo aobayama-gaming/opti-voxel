@@ -12,12 +12,14 @@ const PRESETS := {
 	"forest5cm": FOREST5CM,
 	# The 1M viewer's name from when the forest stood on a 5 km square: the same forest now.
 	"forest5cm_1m": FOREST5CM,
-	# The look for videos (player only): the 1M forest of the climate's world, at error 2 front and back, FSR 2 from 50% then 2x2 pixel blocks, the flashlight, no mesher budget
+	# The look for videos (player only): the 1M forest of the climate's world, at an error per LOD (3 at LODs 0-1, 2 at LOD
+	# 2, 1 at LODs 3-5, rising by <= 1.4x per LOD back to 3 from LOD 9, so no LOD loses its band; doubled behind), FSR 2
+	# from 50% then 2x2 pixel blocks, the flashlight, no mesher budget
 	# and the frame-time overlay, no SSAO and the sky's ambient light x1.5 (lighter under the trees; the LUT is kept). Run
 	# with `--render-thread safe` (FSR 2).
-	"video": ["--world=res://climate/world.json", "--lod_error=2", "--altitude=20",
+	"video": ["--world=res://climate/world.json", "--lod_error=3", "--altitude=20",
 		"--cam_pos=-52,320,-95", "--above_ground=5", "--pitch=-5", "--yaw=-90",
-		"--lod_error_back=2", "--upscale=fsr2", "--render_scale=0.5",
+		"--lod_error_back=6", "--lod_errors=3,3,2,1,1,1,1.4,2,2.8", "--upscale=fsr2", "--render_scale=0.5",
 		"--pixelate=2", "--flashlight=1", "--mesher_budget=0", "--overlay=video", "--ssao=0", "--ambient=1.5"],
 	# Biome features (lava lakes, floating islands) within 2 km of the scene centre (the world's feature_region). The bench camera looks at a
 	# lava lake from 60 m up, two floating islands behind it.
@@ -54,7 +56,8 @@ const FLOAT_FLAGS := {"lod_error": "lod_pixel_error", "lod_error_back": "lod_pix
 	"skirt": "skirt_depth", "compact_extent": "direct_compact_max_extent", "rebase_m": "rebase_distance_m",
 	"lod_fade": "lod_fade_s"}
 const INT_FLAGS := {"view": "debug_view", "batch": "direct_batch_size", "pages": "direct_pages_per_batch",
-	"cap": "direct_page_capacity", "batches_per_frame": "direct_batches_per_frame", "max_in_flight": "direct_max_in_flight"}
+	"cap": "direct_page_capacity", "batches_per_frame": "direct_batches_per_frame", "max_in_flight": "direct_max_in_flight",
+	"lod_blend": "lod_blend_cells"}
 # 0 off, anything else on.
 const BOOL_FLAGS := {"lod_far_limit": "lod_far_limit", "stream": "archetype_stream", "walk_gpu": "walk_gpu",
 	"compact": "direct_compaction", "destroy_verify": "destroy_verify", "walk_verify": "walk_verify",
@@ -107,6 +110,14 @@ static func apply_args(p_terrain: Node, p_scene_root: Node, p_args: PackedString
 		p_terrain.world_origin_z = o[2].to_int()
 	if args.get("grade", "1") == "0":
 		ungrade(p_scene_root)
+	if args.get("shadows", "1") == "0":
+		# --shadows=0: the scene's lights cast none (tells a shading artefact from a shadow).
+		for light in p_scene_root.find_children("*", "Light3D", true, false):
+			light.shadow_enabled = false
+	if args.get("ssao", "1") == "0":
+		var env := environment(p_scene_root)
+		if env:
+			env.ssao_enabled = false
 	return true
 
 

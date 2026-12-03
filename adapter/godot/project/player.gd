@@ -62,8 +62,6 @@ func _enter_tree() -> void:
 				spawn_tangent = Vector2(uv[0].to_float(), uv[1].to_float())
 			else:
 				push_error("player: --spawn=%s (expected U,V in metres)" % a.trim_prefix("--spawn="))
-		if a == "--ssao=0" and Presets.environment(get_parent()):
-			Presets.environment(get_parent()).ssao_enabled = false
 		if a.begins_with("--ambient=") and Presets.environment(get_parent()):
 			Presets.environment(get_parent()).ambient_light_energy = a.trim_prefix("--ambient=").to_float()
 		for key in ["dig_radius", "dig_length", "spray_radius", "drag_radius", "drag_length"]:
@@ -191,7 +189,7 @@ func _make_flashlight(p_on: bool) -> void:
 	flashlight.spot_range = 60.0
 	flashlight.spot_angle = 32.0
 	flashlight.spot_attenuation = 0.7
-	flashlight.shadow_enabled = true
+	flashlight.shadow_enabled = not "--shadows=0" in Presets.user_args()  # made after Presets.apply_args' --shadows=0
 	flashlight.visible = p_on
 	camera.add_child(flashlight)
 	# The flood around the beam: wide, dimmer, shorter, no shadows (a second shadowed spot doubles the shadow cost).

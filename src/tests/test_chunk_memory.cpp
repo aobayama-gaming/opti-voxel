@@ -1,5 +1,6 @@
 #include "test_common.hpp"
 
+#include "chunk_borders.hpp"
 #include "chunk_memory.hpp"
 
 #include <cmath>
@@ -277,11 +278,15 @@ struct Sim {
     int64_t overlaps = 0;
     int64_t holes = 0;
 
-    explicit Sim(uint64_t p_seed, uint32_t p_fade_ms = 0) :
+    int64_t border_mismatches = 0; // LOD blend: stored borders != recomputed
+    int64_t band_faces = 0; // chunk-frames with a border code (the test sees some)
+
+    explicit Sim(uint64_t p_seed, uint32_t p_fade_ms = 0, bool p_band = false) :
             rng(p_seed) {
         state.set_max_lod(SIM_MAX_LOD);
         state.verify = true;
         state.fade_ms = p_fade_ms;
+        state.lod_blend = p_band;
     }
 
     int64_t unpaired_dying = 0; // VoxelState::audit_fade, summed
@@ -423,10 +428,17 @@ struct Sim {
         auto check_rows = [&](const ChunkId &p_id, const ChunkOutput &p_out) {
             const MockPages::Row *row = pages.rows.getptr(p_out.quad_offset);
             failures += row && row->hidden == state.hidden_mask(p_id) ? 0 : 1;
-            failures += !row || state.fade_ms == 0 || row->fade == state.fade_header(p_id) ? 0 : 1;
+            failures += !row || (state.fade_ms == 0 && !state.lod_blend) || row->fade == state.fade_header(p_id) ? 0 : 1;
         };
         for (const auto &kv : state.loaded_chunk) {
             check_rows(kv.first, kv.second);
+            if (state.lod_blend) {
+                // The incremental borders, as the host was given them = a recompute from scratch.
+                const uint16_t full = ChunkBorders::compute(kv.first, [&](const ChunkId &p) { return state.drawn_lod_at(p); });
+                const MockPages::Row *row = pages.rows.getptr(kv.second.quad_offset);
+                border_mismatches += row && row->fade.borders == full ? 0 : 1;
+                band_faces += full != 0 ? 1 : 0;
+            }
         }
         for (const auto &kv : state.dying) {
             check_rows(kv.first, kv.second);
@@ -700,4 +712,48 @@ TEST_CASE("LOD fade: randomized scans and results over the rule: same destroy, h
         CHECK(on.overlaps * 100 <= off.overlaps * 115);
         MESSAGE("seed ", seed, ": overlaps ", off.overlaps, " off, ", on.overlaps, " on; holes ", off.holes, " off, ", on.holes, " on; ", on.state.stats.fades_started, " fades, ", on.state.stats.fades_dying, " dying; unpaired fade-outs: ", on.unpaired_loaded, " sub-cube sets, ", on.unpaired_dying, " dying chunks (to nothing)");
     }
+}
+
+// LOD blend: every loaded chunk's border codes, kept up to date per change, equal the recompute from scratch at every
+// frame, with the fade off and on (pending chunks, hidden and fading sub-cubes, dying chunks).
+TEST_CASE("LOD blend: randomized scans and results, incremental borders = recompute") {
+    for (uint32_t fade_ms : { 0u, 50u }) {
+        Sim sim(7, fade_ms, true);
+        for (int i = 0; i < 6000 && sim.failures == 0 && sim.border_mismatches == 0; i++) {
+            sim.step();
+            if (i % 2000 == 1999) {
+                sim.settle();
+            }
+        }
+        CHECK(sim.failures == 0);
+        CHECK(sim.border_mismatches == 0);
+        CHECK(sim.band_faces > 0);
+        CHECK(sim.state.stats.borders_changed > 0);
+        MESSAGE("fade ", fade_ms, " ms: ", sim.state.stats.borders_changed, " border changes, ", sim.band_faces, " chunk-frames with borders");
+    }
+}
+
+// A chunk meshed again gets fresh rows (no borders from the emit pass): with the fade off its header must still be
+// rewritten, or its blend is lost until a neighbour changes LOD.
+TEST_CASE("LOD blend: a chunk meshed again with the fade off gets its borders back") {
+    MockPages pages;
+    VoxelState state = make_state();
+    state.lod_blend = true;
+    const ChunkId parent(4, 4, 4); // LOD 2, split
+    const ChunkId coarse(12, 4, 4); // LOD 2, across the +x faces of the children at x = 6
+    std::vector<ChunkId> ids = children_of(parent);
+    ids.push_back(coarse);
+    scan(state, ids);
+    load_paged(state, pages, ids);
+    update(state);
+    state.push_coverage();
+    const ChunkId fine(6, 6, 6);
+    const uint16_t plus_x = uint16_t(1u << ChunkBorders::face(0, 1));
+    const MockPages::Row *row = pages.rows.getptr(state.loaded_chunk[fine].quad_offset);
+    CHECK((row && row->fade.borders == plus_x));
+
+    load_paged(state, pages, { fine }); // an edit meshes it again
+    state.push_coverage();
+    row = pages.rows.getptr(state.loaded_chunk[fine].quad_offset);
+    CHECK((row && row->fade.borders == plus_x));
 }

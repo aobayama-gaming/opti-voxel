@@ -104,8 +104,8 @@ Which chunks are scanned, loaded and dropped. Run `tools/discovery_audit.sh` aft
   layers), so kills, fresh pages and the emit pass clear it and compaction carries it. The page shader collapses a quad
   whose 4 corners all lie in hidden sub-cubes (overlap at the cut, never a gap). View 13 draws the hidden quads
   magenta and the stalled chunks' still drawn ones orange. `destroy.coverage_*` in the stats.
-- LOD fade (`World::Settings::lod_fade_s`, `VoxelTerrain.lod_fade_s`, `--lod_fade=S`; 0 = off, the swaps above in one
-  frame): a chunk and what it replaces cross-fade over S seconds with a dithered blend instead of popping. The state of
+- LOD fade (`World::Settings::lod_fade_s`, `VoxelTerrain.lod_fade_s`, `--lod_fade=S`; 0.25 s by default, 0 = off, the
+  swaps above in one frame): a chunk and what it replaces cross-fade over S seconds with a dithered blend instead of popping. The state of
   the art for discrete LODs of opaque geometry (Unity's LOD cross-fade, Unreal's dithered LOD transition, Godot's
   visibility-range fade, godot_voxel's `lod_fade_duration`): both sides drawn during the fade, a fixed screen-space
   threshold (4x4 Bayer on the pixel, time-invariant, so FSR 2 resolves it) and complementary tests, the side fading in
@@ -147,3 +147,30 @@ Which chunks are scanned, loaded and dropped. Run `tools/discovery_audit.sh` aft
     state, every fade ends once the camera stops, almost no sub-cube fades out unpaired (< 1 in 1000 fades: a pair
     whose new side died within the tick), overlaps (two LODs in one place outside cross-fades) within +15% of the rule
     alone (measured -12..+10%) and holes ~+2% (the tick wait).
+- LOD blend (`World::Settings::lod_blend_cells`, `VoxelTerrain.lod_blend_cells`, `--lod_blend=N`; 0 = off): where a chunk meets a coarser one, its shading turns into the coarser one's over N cells, so the border shows
+  no line. What showed it was never the geometry (the skirt seals it) but the lighting: each LOD shades with its own
+  normals (a low sun's `dot(N, L)` and the ground colour by slope both read them), so the two sides of a border were
+  lit apart.
+  - The borders: which of each drawn chunk's 6 faces have a chunk one LOD coarser across, a bit per face in header
+    texel 3's z (`ChunkBorders`; `VoxelState::_update_borders`, incremental, a doctest checks it against a recompute).
+    Only rows with such a face carry the fade flag for it, so the others skip the header fetches.
+    They depend on the neighbours, so they live in the header, rewritten like the coverage: a neighbour changing LOD
+    never remeshes a chunk.
+  - The coarse normals: what depends on the chunk alone is in its mesh. The cascade's level 1 (the LOD above the
+    chunk's own, which every chunk's run passes through) also takes, on its points within N + 2 cells of a face, the
+    sample a LOD L + 1 chunk takes there: the run's finish for L + 1 (`last_code(L + 1)`: the bits that chunk's samples
+    have) and the instances of the chunk's list folded per sample at L + 1 (`CascadeGLSL::glsl_coarse_buffer`). Its
+    normal goes to `coarse_normal` (uint per sample, packSnorm 8 bits); the emit pass blends the 8 around each corner of
+    a quad within N cells of a face into the row's coarse texel for that quad (`PageFormat::COARSE_TEXEL`, after the
+    corners: one texel per quad, the 4 corners' octahedral normals, 0 none). The fold takes this chunk's list: the records a LOD L + 1
+    chunk would drop are eroded away at their drop LOD (the band rule), so they add next to nothing; where trees hand
+    over to moment blobs between L and L + 1, the coarse side's blobs are not in the fine list (a record's drop LOD isn't
+    on the GPU: that would need it in DefRecord). Intermediate channels at L + 1 would cost
+    nothing but are not the coarse chunk's surface (its finish, the biome blend, hasn't run), so they would not match.
+  - The page shaders (`page_blend_normal`, shared GLSL, Godot and Dawn) mix the corner's normal toward its coarse one
+    by a weight of 1 on a face with a coarser chunk across down to 0 at N cells inside (`chunk_face_distance` on the
+    compute side); the coarse texel is fetched only where the weight is > 0. A finer neighbour keeps its own: the fine
+    side does the blending.
+  - Cost: page rows are 325 texels instead of 261 (+25% page memory, whether the blend is on or not), a batch buffer of
+    4 B per sample while on, and level 1's extra finish + fold on ~90% of its points (the strip is 3D: N + 2 cells
+    from 6 faces covers most of a 32^3 box). Measured in the PR that added it (A/B on forest5cm and the climate world).

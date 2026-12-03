@@ -19,10 +19,11 @@ public:
     // second variant whose level 0 folds the chunks' instance lists (record_level's p_fold). p_sdf_material: the
     // mesher's per-sample material buffer (uint per sample, indexed like sdf_sample), written by level 0 when given.
     // p_batch_items: the items of a batch (upload_items), when record_all runs it in several sub-batches; 0: p_max_chunks.
+    // p_coarse: the mesher's coarse normals (CascadeGLSL::glsl_coarse_buffer), written near the faces within p_coarse_cells.
     using Buffer = ov::gpu::Buffer;
     bool create(ov::gpu::Device *p_device, const SDFBase *p_sdf, const ChunkParam &p_param, uint32_t p_max_chunks, Buffer p_input, Buffer p_param_ubo,
             Buffer p_sdf_sample, Buffer p_debug = Buffer(), const CascadePasses *p_share_scratch = nullptr, Buffer p_table_records = Buffer(),
-            Buffer p_table_list = Buffer(), Buffer p_sdf_material = Buffer(), uint32_t p_batch_items = 0);
+            Buffer p_table_list = Buffer(), Buffer p_sdf_material = Buffer(), uint32_t p_batch_items = 0, Buffer p_coarse = Buffer(), int p_coarse_cells = 0);
     // Point items (CascadePointsGPU): p_input holds GPUFrame::encode_point_item items (any LODs), p_param_ubo the std140
     // point_param, p_values one vec4 per item (SDFCascade::ground_unit's bits).
     bool create_points(ov::gpu::Device *p_device, const SDFBase *p_sdf, const ChunkParam &p_point_param, uint32_t p_max_points, Buffer p_input,
@@ -85,5 +86,5 @@ private:
 
     bool _create(ov::gpu::Device *p_device, const SDFBase *p_sdf, int p_item_size, uint32_t p_max_items, Buffer p_input, Buffer p_param_ubo,
             Buffer p_output, Buffer p_debug, const CascadePasses *p_share_scratch, Buffer p_table_records, Buffer p_table_list, Buffer p_material,
-            uint32_t p_batch_items);
+            uint32_t p_batch_items, Buffer p_coarse = Buffer(), int p_coarse_cells = 0);
 };

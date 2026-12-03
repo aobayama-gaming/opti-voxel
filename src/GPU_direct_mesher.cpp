@@ -146,6 +146,7 @@ ov::gpu::Pipeline GPUDirectMesher::_rt_compile(const char *p_pass, const char *p
                        "layout(set = 0, binding = %d, std430) restrict readonly buffer PaletteBatch { uint palette_batch[]; };\n"
                        "const uint PALETTE_GROUND_BLOCK = %du;\n",
                     PALETTE_IMAGE_BINDING, PALETTE_BATCH_BINDING, PaletteAlloc::GROUND_BLOCK) +
+            CascadeGLSL::glsl_coarse_buffer(COARSE_BINDING, "readonly", settings.lod_blend_cells) +
             ChunkPalette::glsl_base(table->base_palette());
     ov::str code = ov::replace_all(DIRECT_TEMPLATE,
             { { "/*GLSL_STRUCT_DEFINITION*/", ov::str(GLSL_STRUCT_DEFINITION) + GLSL_FRAME_STRUCTS },
@@ -173,6 +174,7 @@ void GPUDirectMesher::_rt_initialize() {
     buffer_edges = device->create_buffer(BufferKind::STORAGE, batch * cells * 3 * sizeof(float));
     buffer_vertices = device->create_buffer(BufferKind::STORAGE, batch * cells * 16);
     buffer_material = device->create_buffer(BufferKind::STORAGE, batch * cells * 4);
+    buffer_coarse = device->create_buffer(BufferKind::STORAGE, settings.lod_blend_cells > 0 ? batch * cells * 4 : 16);
     buffer_palette_batch = device->create_buffer(BufferKind::STORAGE, PalettePool::batch_bytes(settings.batch_size));
     palettes.rt_create(device);
     host->rt_set_palette_texture(palettes.rt_texture());
@@ -204,11 +206,13 @@ void GPUDirectMesher::_rt_initialize() {
                     Binding::storage_image(6, staging_texture), { 7, BufferKind::STORAGE, buffer_status }, { 8, BufferKind::STORAGE, buffer_table_records },
                     { 9, BufferKind::STORAGE, buffer_table_list }, { uint32_t(MATERIAL_BINDING), BufferKind::STORAGE, buffer_material },
                     Binding::storage_image(PALETTE_IMAGE_BINDING, palettes.rt_texture()),
-                    { uint32_t(PALETTE_BATCH_BINDING), BufferKind::STORAGE, buffer_palette_batch } });
+                    { uint32_t(PALETTE_BATCH_BINDING), BufferKind::STORAGE, buffer_palette_batch },
+                    { uint32_t(COARSE_BINDING), BufferKind::STORAGE, buffer_coarse } });
 
     cascade = new CascadePasses();
     if (!cascade->create(device, sdf, chunk_param, settings.batch_size, buffer_input_chunk, buffer_chunk_param, buffer_sdf, ov::gpu::Buffer(), nullptr,
-                buffer_table_records, buffer_table_list, buffer_material)) {
+                buffer_table_records, buffer_table_list, buffer_material, 0, settings.lod_blend_cells > 0 ? buffer_coarse : ov::gpu::Buffer(),
+                settings.lod_blend_cells)) {
         device->free(uniform_set);
         uniform_set = ov::gpu::BindSet(); // nothing dispatches
         rt_failed.store(true, std::memory_order_release);
@@ -531,6 +535,7 @@ PageDecode GPUDirectMesher::_page_decode() const {
     decode.skirt_size = chunk_param.skirt_size;
     decode.pos_scale = PageFormat::pos_scale(chunk_param.chunk_size);
     decode.voxel_size = chunk_param.voxel_size;
+    decode.lod_blend_cells = float(settings.lod_blend_cells);
     decode.origin_chunk_lo = WorldCoord::lo32_i(chunk_param.origin_chunk);
     decode.origin_voxel_lo = WorldCoord::lo32_i(chunk_param.origin_voxel());
     return decode;
@@ -1124,7 +1129,7 @@ void GPUDirectMesher::set_header(const ChunkOutput &p_chunk, uint64_t p_hidden, 
     w.page = p_chunk.page;
     w.first_row = p_chunk.quad_offset / QuadPagePool::QUAD_GROUP;
     w.rows = groups_of(p_chunk.quad_count);
-    PageFormat::encode_coverage(w.texels, int32_t(WorldCoord::lo32(p_chunk.chunk_id.z)), p_chunk.palette.offset, p_hidden, !p_fade.drawn());
+    PageFormat::encode_coverage(w.texels, int32_t(WorldCoord::lo32(p_chunk.chunk_id.z)), p_chunk.palette.offset, p_hidden, !p_fade.plain());
     PageFormat::encode_fade(w.texels + (PageFormat::FADE_TEXEL - PageFormat::HEADER_WRITE_FIRST) * PageFormat::TEXEL_CHANNELS, p_fade);
     stats.hidden_rows += w.rows;
 }
@@ -1530,7 +1535,7 @@ void GPUDirectMesher::_rt_destroy() {
     }
     // Dependents (the bind set) before the pipelines and resources they use.
     const ov::gpu::Handle handles[] = { uniform_set, pipelines[0], pipelines[1], pipelines[2], pipelines[3], buffer_chunk_dir, buffer_input_chunk,
-        buffer_sdf, buffer_edges, buffer_vertices, buffer_material, buffer_palette_batch, buffer_chunk_param, staging_texture, buffer_status,
+        buffer_sdf, buffer_edges, buffer_vertices, buffer_material, buffer_coarse, buffer_palette_batch, buffer_chunk_param, staging_texture, buffer_status,
         buffer_table_records, buffer_table_list };
     for (const ov::gpu::Handle h : handles) {
         if (h.is_valid()) {

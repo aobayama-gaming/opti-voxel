@@ -65,7 +65,8 @@ Every check tool in detail. The short list of what to run when is in `CLAUDE.md`
   A load is complete once the received scan is the camera's current one and the mesher is idle
   (`VoxelTerrain::is_load_complete`).
   The flags that set a VoxelTerrain property (`--world=`, `--terrain=`, `--lod_error=`, `--mesher_budget=`,
-  `--origin=`, ..., and `--grade=0`) go through one parser, `presets.gd`'s `apply_args`, which the player shares; the
+  `--origin=`, ..., `--grade=0`, and `--shadows=0` / `--ssao=0`: no light casts shadows / no SSAO, to tell a shading
+  artefact from a shadow or an occlusion; `--lod_blend=N`, docs/discovery-lod.md) go through one parser, `presets.gd`'s `apply_args`, which the player shares; the
   world checks their ranges when it starts (`World::Settings::validate`: the terrain's error, nothing loads).
   `--origin=X,Y,Z` sets the world origin (voxels). `--rebase_m=M` the render origin's rebase distance (default
   1024, 0 off); `--still=1` stops the clouds' drift and the leaves' sway, so shots of one pose taken at different times
