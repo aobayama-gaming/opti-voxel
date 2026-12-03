@@ -20,10 +20,10 @@ using CascadeGLSL::MAX_PARAM_BYTES;
 
 bool CascadePasses::create(ov::gpu::Device *p_device, const SDFBase *p_sdf, const ChunkParam &p_param, uint32_t p_max_chunks, Buffer p_input,
         Buffer p_param_ubo, Buffer p_sdf_sample, Buffer p_debug, const CascadePasses *p_share_scratch, Buffer p_table_records, Buffer p_table_list,
-        Buffer p_sdf_material, uint32_t p_batch_items) {
+        Buffer p_sdf_material, uint32_t p_batch_items, Buffer p_coarse, int p_coarse_cells) {
     item_param = p_param;
     return _create(p_device, p_sdf, p_param.chunk_size, p_max_chunks, p_input, p_param_ubo, p_sdf_sample, p_debug, p_share_scratch, p_table_records,
-            p_table_list, p_sdf_material, p_batch_items);
+            p_table_list, p_sdf_material, p_batch_items, p_coarse, p_coarse_cells);
 }
 
 bool CascadePasses::create_points(ov::gpu::Device *p_device, const SDFBase *p_sdf, const ChunkParam &p_point_param, uint32_t p_max_points,
@@ -35,7 +35,7 @@ bool CascadePasses::create_points(ov::gpu::Device *p_device, const SDFBase *p_sd
 
 bool CascadePasses::_create(ov::gpu::Device *p_device, const SDFBase *p_sdf, int p_item_size, uint32_t p_max_items, Buffer p_input,
         Buffer p_param_ubo, Buffer p_output, Buffer p_debug, const CascadePasses *p_share_scratch, Buffer p_table_records, Buffer p_table_list,
-        Buffer p_material, uint32_t p_batch_items) {
+        Buffer p_material, uint32_t p_batch_items, Buffer p_coarse, int p_coarse_cells) {
     device = p_device;
     input = p_input;
     item_size = p_item_size;
@@ -56,7 +56,8 @@ bool CascadePasses::_create(ov::gpu::Device *p_device, const SDFBase *p_sdf, int
             continue;
         }
         Cascade::ShaderParams values;
-        const ov::str code = CascadeGLSL::level_shader(p_sdf, p_debug.is_valid(), points, fold, p_material.is_valid(), cubes, &values, fine ? fine_cut : -1);
+        const ov::str code = CascadeGLSL::level_shader(p_sdf, p_debug.is_valid(), points, fold, p_material.is_valid(), cubes, &values, fine ? fine_cut : -1,
+                p_coarse.is_valid() ? p_coarse_cells : -1);
         const ov::str name =
                 ov::str(points ? "cascade_points" : (p_debug.is_valid() ? "cascade_levels_debug" : "cascade_levels")) + (fold ? "_fold" : "") + (fine ? "_fine" : "");
         pipeline[v] = code.empty() ? ov::gpu::Pipeline() : ov::gpu::compile(*device, name, code);
@@ -99,6 +100,9 @@ bool CascadePasses::_create(ov::gpu::Device *p_device, const SDFBase *p_sdf, int
     };
     if (p_material.is_valid()) {
         bindings.push_back({ uint32_t(CascadeGLSL::MATERIAL_BINDING), BufferKind::STORAGE, p_material });
+    }
+    if (p_coarse.is_valid()) {
+        bindings.push_back({ uint32_t(CascadeGLSL::COARSE_BINDING), BufferKind::STORAGE, p_coarse });
     }
     batch_items = ov::max(p_batch_items, max_chunks);
     curved = p_sdf->get_curved_base();

@@ -2,6 +2,7 @@
 
 #include "world_coord.hpp"
 
+#include "chunk_borders.hpp"
 #include "subcube.hpp"
 
 #include <algorithm>
@@ -34,6 +35,9 @@
 //                                               stamp. Only read while the fade is on (a duration > 0; off, all draws)
 //                                               and on rows with FADE_FLAG: the others cost no fetch
 //   texel 5 + 4q + k corner k of quad q
+//   COARSE_TEXEL + q (c0, c1, c2, c3)          the LOD blend: corner k's normal on the LOD above (octahedral, as a
+//                                               corner's n; 0: none), written near the chunk's faces only (the mesher's
+//                                               lod_blend_cells), blended in toward the faces a coarser chunk is across
 // A corner is its position in the chunk's vertex grid (the grid the SDF is sampled on, skirt
 // included) as 3 x POS_BITS fixed point, a PALETTE_BITS palette index p spread over the top bits of the
 // three position channels, and its normal n = nx | ny << 8 as 2 x 8-bit octahedral:
@@ -63,7 +67,8 @@ static_assert(COVERAGE_TEXEL == HEADER_WRITE_FIRST + 1 && FADE_TEXEL == COVERAGE
 static constexpr uint32_t COVERAGE_FLAG = 1u << 31;
 static constexpr uint32_t FADE_FLAG = 1u << 30;
 static constexpr uint32_t PALETTE_WORD_FLAGS = COVERAGE_FLAG | FADE_FLAG;
-static constexpr uint32_t TEX_WIDTH = HEADER_TEXELS + QUAD_GROUP * 4; // texels per row
+static constexpr uint32_t COARSE_TEXEL = HEADER_TEXELS + QUAD_GROUP * 4; // the quads' coarse normals (above)
+static constexpr uint32_t TEX_WIDTH = COARSE_TEXEL + QUAD_GROUP; // texels per row
 static constexpr uint32_t CORNER_BYTES = 8;
 static constexpr uint32_t ROW_BYTES = TEX_WIDTH * CORNER_BYTES;
 static constexpr uint32_t POS_BITS = 13;
@@ -217,7 +222,9 @@ inline ov::str glsl_constants() {
         { "PAGE_COVERAGE_TEXEL", COVERAGE_TEXEL }, { "PAGE_COVERAGE_AXIS", Subcube::AXIS },
         { "PAGE_COVERAGE_FLAG", COVERAGE_FLAG }, { "PAGE_FADE_FLAG", FADE_FLAG }, { "PAGE_PALETTE_WORD_FLAGS", PALETTE_WORD_FLAGS },
         { "PAGE_FADE_TEXEL", FADE_TEXEL }, { "PAGE_FADE_PENDING", FADE_PENDING },
-        { "PAGE_FADE_IN", FADE_IN },
+        { "PAGE_FADE_IN", FADE_IN }, { "PAGE_COARSE_TEXEL", COARSE_TEXEL },
+        { "PAGE_BORDER_FACE_BITS", ChunkBorders::FACE_BITS }, { "PAGE_BORDER_FACE_MASK", ChunkBorders::FACE_MASK },
+        { "PAGE_BORDER_COARSER", ChunkBorders::COARSER },
         { "PAGE_POS_BITS", POS_BITS }, { "PAGE_POS_MASK", POS_MASK }, { "PAGE_NORMAL_AXIS_BITS", NORMAL_AXIS_BITS },
         { "PAGE_NORMAL_AXIS_MAX", NORMAL_AXIS_MAX }, { "PAGE_NORMAL_BITS", NORMAL_BITS },
         { "PAGE_PALETTE_LANE_BITS", PALETTE_LANE_BITS }, { "PALETTE_TEX_WIDTH", PALETTE_TEX_WIDTH } };
@@ -243,6 +250,21 @@ vec3 page_decode_normal(uvec4 c) {
     n.x += n.x >= 0.0 ? -t : t;
     n.y += n.y >= 0.0 ? -t : t;
     return normalize(n);
+}
+
+// The LOD blend's weight of a corner at chunk-grid position `local`: 1 on a face with a coarser chunk across it
+// (ChunkBorders codes, header texel PAGE_FADE_TEXEL's z), down to 0 at `cells` cells inside; the largest of the faces.
+float page_lod_blend(uint borders, vec3 local, int skirt_size, float voxel_dim, float cells) {
+    vec3 below = local - float(skirt_size);
+    vec3 above = float(skirt_size) + voxel_dim - local;
+    float t = 0.0;
+    for (int a = 0; a < 3; a++) {
+        uint lo = (borders >> (PAGE_BORDER_FACE_BITS * uint(2 * a))) & PAGE_BORDER_FACE_MASK;
+        uint hi = (borders >> (PAGE_BORDER_FACE_BITS * uint(2 * a + 1))) & PAGE_BORDER_FACE_MASK;
+        t = lo == PAGE_BORDER_COARSER ? max(t, 1.0 - below[a] / cells) : t;
+        t = hi == PAGE_BORDER_COARSER ? max(t, 1.0 - above[a] / cells) : t;
+    }
+    return clamp(t, 0.0, 1.0);
 }
 
 uint page_decode_palette(uvec4 c) {
@@ -391,6 +413,10 @@ uvec4 page_palette_texel_value(uint id0, uint id1) {
 
 void store_corner(uint slot, uint k, uvec4 corner) {
     imageStore(staging, ivec2(HEADER_TEXELS + (slot % QUAD_GROUP) * 4u + k, slot / QUAD_GROUP), corner);
+}
+
+void store_coarse(uint slot, uvec4 normals) {
+    imageStore(staging, ivec2(PAGE_COARSE_TEXEL + slot % QUAD_GROUP, slot / QUAD_GROUP), normals);
 }
 
 void store_group_header(uint group, ivec3 chunk, uint palette_block) {

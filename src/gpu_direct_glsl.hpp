@@ -93,6 +93,36 @@ uint get_edge_index(uint chunk_idx, uint axis, uvec3 local_c) {
     return (chunk_idx * 3 * cs * cs * cs) + (axis * cs * cs * cs) + local_idx;
 }
 
+// A cell vertex's normal on the LOD above (the page's coarse texel, PageFormat::COARSE_TEXEL): the trilinear blend of the
+// cascade's coarse normals (CascadeGLSL::glsl_coarse_buffer) at the 8 points of the LOD-above lattice around it, packed
+// like a corner's. 0 (none) past COARSE_CELLS cells from every face, or where the cascade wrote none (the top LOD).
+uint coarse_corner(uint chunk_base, uvec4 v) {
+    vec3 g = uintBitsToFloat(v.xyz);
+    int cs = chunk_param.chunk_size;
+    float lo = float(chunk_param.skirt_size);
+    vec3 inside = min(g - lo, float(cs - 1) - lo - g);
+    if (min(inside.x, min(inside.y, inside.z)) > float(COARSE_CELLS)) {
+        return 0u;
+    }
+    // The coarse lattice is the samples whose index has the skirt's parity (the anchor is even: Cascade::chunk_box).
+    int par = chunk_param.skirt_size & 1;
+    ivec3 k = clamp(ivec3(floor((g + float(par)) * 0.5)), ivec3(par), ivec3((cs - 3 + par) / 2));
+    ivec3 p0 = 2 * k - par;
+    vec3 h = clamp((g - vec3(p0)) * 0.5, 0.0, 1.0);
+    vec3 n[8];
+    for (int c = 0; c < 8; c++) {
+        ivec3 p = p0 + 2 * ivec3(c & 1, (c >> 1) & 1, c >> 2);
+        uint w = coarse_normal[chunk_base + uint(p.x + cs * (p.y + cs * p.z))];
+        if (w == 0u) {
+            return 0u;
+        }
+        n[c] = unpackSnorm4x8(w).xyz;
+    }
+    vec3 y0 = mix(mix(n[0], n[1], h.x), mix(n[2], n[3], h.x), h.y);
+    vec3 y1 = mix(mix(n[4], n[5], h.x), mix(n[6], n[7], h.x), h.y);
+    return max(pack_normal_oct(mix(y0, y1, h.z)), 1u);
+}
+
 )glsl";
 
 // Writes 0.0 for edges without a crossing: every entry the later passes read is rewritten each
@@ -304,6 +334,10 @@ if (v0.w > 0u && (dir.w & CHUNK_FLAG_OVERFLOW) == 0u && all(lessThan(cell_chunk_
         store_corner(slot, 1u, encode_cell_vertex(qb, pos_scale));
         store_corner(slot, 2u, encode_cell_vertex(qc, pos_scale));
         store_corner(slot, 3u, encode_cell_vertex(qd, pos_scale));
+        if (COARSE_CELLS > 0) {
+            uint base = chunk_idx * uint(chunk_param.chunk_size * chunk_param.chunk_size * chunk_param.chunk_size);
+            store_coarse(slot, uvec4(coarse_corner(base, qa), coarse_corner(base, qb), coarse_corner(base, qc), coarse_corner(base, qd)));
+        }
     }
 }
 

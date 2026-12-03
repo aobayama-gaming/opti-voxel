@@ -56,6 +56,8 @@ static constexpr int MATERIAL_BINDING = 9;
 static constexpr int PARAM_BINDING = 12;
 // The biome pruning's per-item mask (Terrain::guard_biomes, Terrain::uses_biome_mask): uint per item of a batch.
 static constexpr int BIOME_MASK_BINDING = 13;
+// The meshers' coarse normals (glsl_coarse_buffer), uint per sample, indexed like sdf_sample.
+static constexpr int COARSE_BINDING = 14;
 // Its largest size, the size of every generic program's block (its records: level_glsl.hpp). Half the 64 KB of WebGPU's
 // default maxUniformBufferBindingSize and of desktop Vulkan drivers' maxUniformBufferRange (Vulkan guarantees 16 KB only:
 // mobile isn't a target); the 16 KB it was held the example table's generic records (17.7 KB) short.
@@ -82,9 +84,11 @@ bool ground_materials(const CascadeSource *p_sdf);
 // sdf_material at MATERIAL_BINDING; with ground materials (ground_materials), for every chunk, a ground sample's being
 // cascade_ground_material's (its biome's). r_params: the values the text reads at PARAM_BINDING (Cascade::ShaderParams).
 // Empty (an ERR) if the program doesn't fit the text (a generic program past its caps). p_upto (>= 0): the text runs
-// levels m <= p_upto alone (Terrain::level_glsl; CascadePasses' fine variant); -1: every level.
+// levels m <= p_upto alone (Terrain::level_glsl; CascadePasses' fine variant); -1: every level. p_coarse_cells (>= 0, chunk
+// items): level 1 also writes the LOD-above normal of its points within p_coarse_cells + 2 cells of a face to coarse_normal
+// at COARSE_BINDING (glsl_coarse_buffer), and level 0 clears it where no level 1 runs (the top LOD); -1: no buffer.
 ov::str level_shader(const CascadeSource *p_sdf, bool p_debug, bool p_points = false, bool p_fold = false, bool p_material = false, bool p_cubes = true,
-        Cascade::ShaderParams *r_params = nullptr, int p_upto = -1);
+        Cascade::ShaderParams *r_params = nullptr, int p_upto = -1, int p_coarse_cells = -1);
 
 // The point items' ChunkParam: p_param with skirt 0 (with the items' extent 0, an item's box is its point alone).
 ChunkParam point_param(const ChunkParam &p_param);
@@ -92,6 +96,11 @@ ChunkParam point_param(const ChunkParam &p_param);
 // The sdf_material declaration (uint per sample, indexed like sdf_sample) at p_binding, with p_access (readonly,
 // writeonly): the cascade writes it, the meshers' vertex passes read it.
 ov::str glsl_material_buffer(int p_binding, const char *p_access);
+
+// The coarse normals for the LOD blend (GPUDirectMesher::Settings::lod_blend_cells): coarse_normal, uint per sample
+// (indexed like sdf_sample), at the LOD-above lattice points near the chunk faces the chunk's own LOD-above run
+// (last_code(L + 1), the bits a LOD L + 1 chunk samples there) as packSnorm4x8(normal, 1): 0 is none. And COARSE_CELLS.
+ov::str glsl_coarse_buffer(int p_binding, const char *p_access, int p_cells);
 
 // Fills /*GLSL_VERTEX_GRADIENT*/ and /*GLSL_ALGORITHM_PASS*/ of the mesher shader: the vertex
 // passes take their normal from cascade_vertex_gradient, since the cascade has no off-lattice evaluation, and

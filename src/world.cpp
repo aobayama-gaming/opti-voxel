@@ -67,6 +67,9 @@ str World::Settings::validate() const {
     if (!(rebase_distance_m >= 0.0f)) {
         return "rebase_distance_m must be >= 0.";
     }
+    if (direct.lod_blend_cells < 0 || direct.lod_blend_cells > 16) {
+        return "direct.lod_blend_cells must be in [0, 16].";
+    }
     if (!(lod_fade_s >= 0.0f && lod_fade_s <= 10.0f)) {
         return "lod_fade_s must be in [0, 10].";
     }
@@ -179,6 +182,7 @@ bool World::start(const Projection &p_projection, const Hosts &p_hosts, const Fl
     state.set_max_lod(lod_numbers);
     state.verify = config.destroy_verify;
     state.fade_ms = uint32_t(std::lround(double(config.lod_fade_s) * 1000.0));
+    state.lod_band = config.direct.lod_blend_cells > 0; // the borders the page shader blends the coarse normals by
 
     OV_TRACE("world", "start_discoverer");
     chunk_discoverer = new ChunkDiscoverer();

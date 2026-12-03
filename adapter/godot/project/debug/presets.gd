@@ -54,7 +54,8 @@ const FLOAT_FLAGS := {"lod_error": "lod_pixel_error", "lod_error_back": "lod_pix
 	"skirt": "skirt_depth", "compact_extent": "direct_compact_max_extent", "rebase_m": "rebase_distance_m",
 	"lod_fade": "lod_fade_s"}
 const INT_FLAGS := {"view": "debug_view", "batch": "direct_batch_size", "pages": "direct_pages_per_batch",
-	"cap": "direct_page_capacity", "batches_per_frame": "direct_batches_per_frame", "max_in_flight": "direct_max_in_flight"}
+	"cap": "direct_page_capacity", "batches_per_frame": "direct_batches_per_frame", "max_in_flight": "direct_max_in_flight",
+	"lod_blend": "direct_lod_blend_cells"}
 # 0 off, anything else on.
 const BOOL_FLAGS := {"lod_far_limit": "lod_far_limit", "stream": "archetype_stream", "walk_gpu": "walk_gpu",
 	"compact": "direct_compaction", "destroy_verify": "destroy_verify", "walk_verify": "walk_verify",

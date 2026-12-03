@@ -49,6 +49,7 @@ uniform ivec3 origin_voxel_lo = ivec3(0);
 uniform int chunk_size = 32;
 uniform int skirt_size = 2;
 uniform float pos_scale = 256.0; // PageFormat::pos_scale(chunk_size), set by the mesher
+uniform float lod_blend_cells = 0.0; // the LOD blend's width (PageDecode::lod_blend_cells; 0: off)
 // Skirt depth per LOD (metres, SDFBase::skirt_depth_m): v_height adds the skirt push back, so the height
 // colours see the unpushed surface and the dip along chunk borders keeps the colour around it.
 uniform float skirt_depth_m[32];
@@ -142,6 +143,16 @@ void vertex() {
         world = chunk_min;
     }
     vec3 n = c != uvec4(0u) ? page_decode_normal(c) : vec3(0.0, 1.0, 0.0);
+    // LOD blend (page_format.hpp): toward a face with a coarser chunk across it, the normal turns into the LOD above's,
+    // so the shading on both sides of the face agrees. The borders are in the fade texel, on rows flagged for it.
+    if (lod_blend_cells > 0.0 && (h1.w & (PAGE_FADE_FLAG >> 16u)) != 0u) {
+        uint coarse = texelFetch(quad_tex, ivec2(int(PAGE_COARSE_TEXEL) + VERTEX_ID / 4, INSTANCE_ID), 0)[corner];
+        if (coarse != 0u) {
+            uint borders = texelFetch(quad_tex, ivec2(int(PAGE_FADE_TEXEL), INSTANCE_ID), 0).z;
+            float t = page_lod_blend(borders, local, skirt_size, voxel_dim, lod_blend_cells);
+            n = normalize(mix(n, page_decode_normal(uvec4(0u, 0u, 0u, coarse)), t));
+        }
+    }
     // The quad's materials (quad_materials), from the provoking corner A: only A reads the other corners (the quad's
     // texels are consecutive).
     v_materials = ivec2(0);
@@ -534,6 +545,7 @@ void GodotPageHost::set_decode(const PageDecode &p_decode) {
     put(p_decode.chunk_size != decode.chunk_size, "chunk_size", p_decode.chunk_size);
     put(p_decode.skirt_size != decode.skirt_size, "skirt_size", p_decode.skirt_size);
     put(p_decode.pos_scale != decode.pos_scale, "pos_scale", p_decode.pos_scale);
+    put(p_decode.lod_blend_cells != decode.lod_blend_cells, "lod_blend_cells", p_decode.lod_blend_cells);
     put(!(p_decode.origin_chunk_lo == decode.origin_chunk_lo), "origin_chunk_lo", godot_v3i(p_decode.origin_chunk_lo));
     put(!(p_decode.origin_voxel_lo == decode.origin_voxel_lo), "origin_voxel_lo", godot_v3i(p_decode.origin_voxel_lo));
     decode = p_decode;

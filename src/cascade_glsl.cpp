@@ -103,13 +103,30 @@ void main() {
     vec4 ground;
     float pick;
     level_run(p, m, pc.j == 0, ground, pick);
-    if (pc.j > 0) {
+/*COARSE_STORE*/    if (pc.j > 0) {
         return;
     }
     // Λ_L: the sample.
     uint sample_index = (pc.chunk_base + c) * n * n * n + local;
-/*LEVEL0_OUTPUT*/
+/*COARSE_CLEAR*//*LEVEL0_OUTPUT*/
 }
+)glsl";
+
+// Level 1 of a chunk (the LOD above its own) near its faces: the run a LOD L + 1 chunk ends with (last_code(L + 1): the
+// same bits it samples there), its normal stored at the point's fine sample (2 i minus lo_L's parity; glsl_coarse_buffer).
+constexpr const char COARSE_STORE[] = R"glsl(    if (COARSE_CELLS > 0 && pc.j == 1) {
+        int cs = chunk_param.chunk_size;
+        ivec3 fine = 2 * ivec3(i) - ivec3(lo_lo & 1u);
+        ivec3 inside = min(fine - chunk_param.skirt_size, cs - 1 - chunk_param.skirt_size - fine);
+        if (all(greaterThanEqual(fine, ivec3(0))) && all(lessThan(fine, ivec3(cs))) && min(inside.x, min(inside.y, inside.z)) <= COARSE_CELLS + 2) {
+            vec4 coarse;
+            float coarse_pick;
+            level_run(p, m, true, coarse, coarse_pick);
+            vec3 g = cascade_terrain_sdf(coarse, p, m).xyz;
+            coarse_normal[(pc.chunk_base + c) * uint(cs * cs * cs) + uint(fine.x + cs * (fine.y + cs * fine.z))] =
+                    packSnorm4x8(vec4(g / max(length(g), 1e-20), 1.0));
+        }
+    }
 )glsl";
 
 // The parts of LEVEL_TEMPLATE that differ between chunk items (the meshers': 32^3 samples, workgroups x over a
@@ -373,7 +390,8 @@ bool ground_materials(const CascadeSource *p_sdf) {
     return p_sdf->samples_carry_materials();
 }
 
-ov::str level_shader(const CascadeSource *p_sdf, bool p_debug, bool p_points, bool p_fold, bool p_material, bool p_cubes, ShaderParams *r_params, int p_upto) {
+ov::str level_shader(const CascadeSource *p_sdf, bool p_debug, bool p_points, bool p_fold, bool p_material, bool p_cubes, ShaderParams *r_params, int p_upto,
+        int p_coarse_cells) {
     ShaderParams own;
     ShaderParams &params = r_params != nullptr ? *r_params : own;
     const Terrain::LevelProgram &prog = *p_sdf->get_program();
@@ -420,6 +438,11 @@ ov::str level_shader(const CascadeSource *p_sdf, bool p_debug, bool p_points, bo
         material_store = "if (g_sdf_chunk.anchor_hi.w > 0) {\n        sdf_material[sample_index] = material;\n    }";
     }
     code = ov::replace_all(code, "/*MATERIAL_STORE*/", material_store);
+    const bool coarse = p_coarse_cells >= 0;
+    OV_ERR_FAIL_COND_V_MSG(coarse && p_points, ov::str(), "CascadeGLSL: point items have no coarse normals.");
+    code = ov::replace_all(code, "/*TABLE_BUFFERS*/", coarse ? glsl_coarse_buffer(COARSE_BINDING, "writeonly", p_coarse_cells) + "/*TABLE_BUFFERS*/" : ov::str("/*TABLE_BUFFERS*/"));
+    code = ov::replace_all(code, "/*COARSE_STORE*/", coarse ? COARSE_STORE : "");
+    code = ov::replace_all(code, "/*COARSE_CLEAR*/", coarse ? "    if (COARSE_CELLS > 0 && lod >= top) {\n        coarse_normal[sample_index] = 0u; // no level 1: none\n    }\n" : "");
     code = ov::replace_all(code, "/*STRUCTS*/", ov::str(GLSL_STRUCT_DEFINITION) + ov::str(GLSL_FRAME_STRUCTS));
     code = ov::replace_all(code, "/*TABLE_BUFFERS*/", p_fold ? p_sdf->get_table_glsl(TABLE_RECORD_BINDING, TABLE_LIST_BINDING) : ov::str());
     code = ov::replace_all(code, "/*HELPERS*/", ov::str(GLSL_HELPER_FUNCTION) + GPUFrame::glsl_functions() + (p_points ? GPUFrame::glsl_point_frame() : ov::str()) + GPUFrame::glsl_int64() + ov::str(GLSL_EXACT_NOISE));
@@ -448,6 +471,11 @@ ChunkParam point_param(const ChunkParam &p_param) {
     ChunkParam p = p_param;
     p.skirt_size = 0;
     return p;
+}
+
+ov::str glsl_coarse_buffer(int p_binding, const char *p_access, int p_cells) {
+    return ov::format("layout(set = 0, binding = %d, std430) restrict %s buffer CoarseNormal { uint coarse_normal[]; };\nconst int COARSE_CELLS = %d;\n",
+            p_binding, p_access, p_cells);
 }
 
 ov::str glsl_material_buffer(int p_binding, const char *p_access) {
