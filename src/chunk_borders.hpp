@@ -5,28 +5,23 @@
 
 #include <cstdint>
 
-// What a drawn chunk has across each of its 6 faces, for the LOD band (the dithered blend over the overlap of two
-// chunks' meshes, docs/discovery-lod.md "LOD band"): nothing, a chunk of its LOD, one coarser or finer. Two bits a
-// face, in the order (-x, +x, -y, +y, -z, +z), in the row header (PageFormat::FadeHeader::borders).
+// Which of a drawn chunk's 6 faces have a chunk one LOD coarser across them, for the LOD blend (its normals turn into
+// the coarser chunk's toward those faces, docs/discovery-lod.md "LOD blend"): bit f set for face f, in the order (-x, +x,
+// -y, +y, -z, +z), in the row header (PageFormat::FadeHeader::borders). Unset: the same LOD, a finer one, nothing, a
+// jump of 2+ LODs, or a face whose probes disagree.
 namespace ChunkBorders {
 
-static constexpr uint32_t FACE_BITS = 2;
 static constexpr uint32_t FACES = 6;
-static constexpr uint32_t FACE_MASK = (1u << FACE_BITS) - 1;
-static constexpr uint32_t NONE = 0; // nothing drawn, a jump of 2+ LODs, or a face the probes disagree on: drawn whole
-static constexpr uint32_t SAME = 1;
-static constexpr uint32_t COARSER = 2;
-static constexpr uint32_t FINER = 3;
 static constexpr uint32_t PROBES = 4; // per face: one in each quadrant, where the 4 finer neighbours would be
-static_assert(FACES * FACE_BITS <= 16, "the borders are one 16-bit header channel");
+static_assert(FACES <= 16, "the borders are one 16-bit header channel");
 
 // Face f = 2 * axis + (side > 0).
 constexpr uint32_t face(int p_axis, int p_side) {
     return uint32_t(2 * p_axis + (p_side > 0 ? 1 : 0));
 }
 
-constexpr uint32_t code(uint16_t p_borders, uint32_t p_face) {
-    return (p_borders >> (FACE_BITS * p_face)) & FACE_MASK;
+constexpr bool coarser(uint16_t p_borders, uint32_t p_face) {
+    return ((p_borders >> p_face) & 1u) != 0;
 }
 
 // The LOD-p_lod chunk holding the LOD0 chunk p_point (odd coordinates).
@@ -68,13 +63,9 @@ uint16_t compute(const ChunkId &p_chunk, DrawnLod &&p_drawn_lod) {
             for (uint32_t q = 1; q < PROBES && agree; q++) {
                 agree = p_drawn_lod(probes[q]) == first;
             }
-            uint32_t c = NONE;
-            if (agree) {
-                c = first == lod ? SAME : first == lod + 1 ? COARSER
-                        : first == lod - 1                 ? FINER
-                                                           : NONE;
+            if (agree && first == lod + 1) {
+                borders |= uint16_t(1u << face(axis, side));
             }
-            borders |= uint16_t(c << (FACE_BITS * face(axis, side)));
         }
     }
     return borders;

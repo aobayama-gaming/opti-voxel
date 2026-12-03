@@ -143,16 +143,7 @@ void vertex() {
         world = chunk_min;
     }
     vec3 n = c != uvec4(0u) ? page_decode_normal(c) : vec3(0.0, 1.0, 0.0);
-    // LOD blend (page_format.hpp): toward a face with a coarser chunk across it, the normal turns into the LOD above's,
-    // so the shading on both sides of the face agrees. The borders are in the fade texel, on rows flagged for it.
-    if (lod_blend_cells > 0.0 && (h1.w & (PAGE_FADE_FLAG >> 16u)) != 0u) {
-        uint coarse = texelFetch(quad_tex, ivec2(int(PAGE_COARSE_TEXEL) + VERTEX_ID / 4, INSTANCE_ID), 0)[corner];
-        if (coarse != 0u) {
-            uint borders = texelFetch(quad_tex, ivec2(int(PAGE_FADE_TEXEL), INSTANCE_ID), 0).z;
-            float t = page_lod_blend(borders, local, skirt_size, voxel_dim, lod_blend_cells);
-            n = normalize(mix(n, page_decode_normal(uvec4(0u, 0u, 0u, coarse)), t));
-        }
-    }
+    n = page_blend_normal(n, h1, INSTANCE_ID, VERTEX_ID / 4, corner, local, skirt_size, voxel_dim, lod_blend_cells);
     // The quad's materials (quad_materials), from the provoking corner A: only A reads the other corners (the quad's
     // texels are consecutive).
     v_materials = ivec2(0);

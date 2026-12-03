@@ -126,8 +126,7 @@ bool CascadePasses::_create(ov::gpu::Device *p_device, const SDFBase *p_sdf, int
     }
     for (int v = 0; v < VARIANTS; v++) {
         if (pipeline[v].is_valid()) {
-            // With the coarse normals every variant folds (the coarse store's per-sample fold, CascadeGLSL::level_shader).
-            std::vector<Binding> own = (v & 1) || p_coarse.is_valid() ? fold_bindings : bindings;
+            std::vector<Binding> own = CascadeGLSL::binds_table((v & 1) != 0, p_coarse.is_valid()) ? fold_bindings : bindings;
             own.push_back({ uint32_t(CascadeGLSL::PARAM_BINDING), BufferKind::UNIFORM, params[v] });
             uniform_set[v] = device->create_bind_set(pipeline[v], own);
         }

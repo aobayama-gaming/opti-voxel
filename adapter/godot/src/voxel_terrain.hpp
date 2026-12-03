@@ -240,9 +240,9 @@ public:
     // { section: total ms since start } of _process, cheap enough to read every frame.
     Dictionary get_process_times_ms() const;
 
-    // LOD blend (GPUDirectMesher::Settings::lod_blend_cells): the normals near a coarser neighbour blend into its own.
-    void set_direct_lod_blend_cells(int p_cells);
-    int get_direct_lod_blend_cells() const;
+    // LOD blend (World::Settings::lod_blend_cells): the normals near a coarser neighbour blend into its own.
+    void set_lod_blend_cells(int p_cells);
+    int get_lod_blend_cells() const;
     void set_direct_batch_size(int p_size);
     int get_direct_batch_size() const;
     void set_direct_pages_per_batch(int p_pages);

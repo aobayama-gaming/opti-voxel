@@ -72,10 +72,10 @@ struct VoxelState {
     // Destroyed by the rule (out of the loaded set) but still drawn: they fade out whole, then are freed.
     ChunkHashMap dying;
 
-    // LOD band: false off. Otherwise each drawn chunk's header says what each of its faces has across it
-    // (ChunkBorders), for the dithered blend over the overlap of two chunks' meshes.
-    bool lod_band = false;
-    // The loaded chunks' border codes (0s left out).
+    // LOD blend: false off. Otherwise each drawn chunk's header says which of its faces have a coarser chunk across them
+    // (ChunkBorders), for the page shader's normal blend.
+    bool lod_blend = false;
+    // The loaded chunks' borders (0s left out).
     ov::HashMap<ChunkId, uint16_t, Vector3i64Hasher> borders;
 
     // The caller's frame counter (VoxelTerrain::_process), for the hand-off latency.
@@ -104,7 +104,7 @@ struct VoxelState {
         LatencyHist handoff_frames;
         int64_t fades_started = 0; // chunks fading in, and chunks fading sub-cubes or all of themselves out
         int64_t fades_dying = 0; // destroyed chunks kept while they faded out
-        int64_t borders_changed = 0; // chunks whose border codes changed (LOD band)
+        int64_t borders_changed = 0; // chunks whose border codes changed (LOD blend)
     } stats;
 
     // A new scan and the change from the previous one (see ScanDelta).

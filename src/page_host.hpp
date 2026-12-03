@@ -45,7 +45,7 @@ struct PageDecode {
     int skirt_size = 0;
     float pos_scale = 0.0f;
     float voxel_size = 0.0f;
-    float lod_blend_cells = 0.0f; // GPUDirectMesher::Settings::lod_blend_cells (0: the coarse texels are empty)
+    float lod_blend_cells = 0.0f; // World::Settings::lod_blend_cells (0: the coarse texels are empty)
     ov::ivec3 origin_chunk_lo; // the render origin's chunk id, low words (render positions are relative to it)
     ov::ivec3 origin_voxel_lo; // its LOD0 voxel, low words: the shading frame's origin (shade_frame_glsl.hpp)
 };

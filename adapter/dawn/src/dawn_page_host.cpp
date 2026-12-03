@@ -38,7 +38,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 view_right; // the camera's right, times the tangent of half the horizontal field of view
     vec4 view_up; // its up, times the tangent of half the vertical one
     vec4 shadow; // x: 1 on; y: normal offset (metres); z: a texel in uv
-    vec4 look; // x: 1 graded (a LUT); y: the sky light's energy; z: the sky's exposure
+    vec4 look; // x: 1 graded (a LUT); y: the sky light's energy; z: the sky's exposure; w: the LOD blend's cells (0 off)
     ivec4 ints; // skirt_size, debug_view, the LOD fade's clock (ms, its bits) and duration (ms, 0: off)
     vec4 floats; // pos_scale, voxel_size, time (seconds), 1 in the shadow pass
 };
@@ -113,7 +113,8 @@ void main() {
     if (corner == 0) {
         v_materials = quad_materials(h1, page_decode_palette(c), int(HEADER_TEXELS) + vertex, group);
     }
-    v_normal = c != uvec4(0u) ? page_decode_normal(c) : vec3(0.0, 1.0, 0.0);
+    vec3 n = c != uvec4(0u) ? page_decode_normal(c) : vec3(0.0, 1.0, 0.0);
+    v_normal = page_blend_normal(n, h1, group, vertex / 4, corner, page_decode_local(c, pos_scale), skirt_size, voxel_dim, look.w);
     v_world = world;
     v_lod = lod;
     v_quad_uv = vec2(float(corner & 1), float(corner >> 1));
@@ -395,7 +396,7 @@ DawnPageHost::FrameUniforms DawnPageHost::_frame_uniforms(const PageView &p_view
     put(u.view_up, p_view.view_up, 0.0f);
     // Normal offset: a texel and a half, against the acne of a surface at a grazing sun.
     put(u.shadow, Float3{ p_view.shadow_m > 0.0f ? 1.0f : 0.0f, 1.5f * p_view.shadow_m / float(SHADOW_SIZE), 1.0f / float(SHADOW_SIZE) }, 0.0f);
-    put(u.look, Float3{ graded ? 1.0f : 0.0f, p_view.sky_energy, p_view.sky_exposure }, 0.0f);
+    put(u.look, Float3{ graded ? 1.0f : 0.0f, p_view.sky_energy, p_view.sky_exposure }, decode.lod_blend_cells);
     u.ints[0] = decode.skirt_size;
     u.ints[1] = debug_view;
     u.ints[2] = int32_t(fade_now);

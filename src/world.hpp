@@ -54,6 +54,9 @@ public:
         // LOD fade: a chunk and what it replaces cross-fade (a dithered blend) over this many seconds instead of swapping in
         // one frame (VoxelState::fade_ms, docs/discovery-lod.md). 0: off.
         float lod_fade_s = 0.25f;
+        // LOD blend: toward a face with a coarser chunk across, a chunk's normals turn into the coarser one's over this
+        // many cells (docs/discovery-lod.md "LOD blend"; GPUDirectMesher::Settings::lod_blend_cells). 0: off.
+        int lod_blend_cells = 0;
         GPUDirectMesher::Settings direct;
         int debug_view = 0;
         bool specialize_shaders = true; // SDFCascade::specialize

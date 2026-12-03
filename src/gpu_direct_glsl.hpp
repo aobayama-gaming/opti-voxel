@@ -99,9 +99,7 @@ uint get_edge_index(uint chunk_idx, uint axis, uvec3 local_c) {
 uint coarse_corner(uint chunk_base, uvec4 v) {
     vec3 g = uintBitsToFloat(v.xyz);
     int cs = chunk_param.chunk_size;
-    float lo = float(chunk_param.skirt_size);
-    vec3 inside = min(g - lo, float(cs - 1) - lo - g);
-    if (min(inside.x, min(inside.y, inside.z)) > float(COARSE_CELLS)) {
+    if (chunk_face_distance(g, chunk_param) > float(COARSE_CELLS)) {
         return 0u;
     }
     // The coarse lattice is the samples whose index has the skirt's parity (the anchor is even: Cascade::chunk_box).
@@ -112,7 +110,7 @@ uint coarse_corner(uint chunk_base, uvec4 v) {
     vec3 n[8];
     for (int c = 0; c < 8; c++) {
         ivec3 p = p0 + 2 * ivec3(c & 1, (c >> 1) & 1, c >> 2);
-        uint w = coarse_normal[chunk_base + uint(p.x + cs * (p.y + cs * p.z))];
+        uint w = coarse_normal[chunk_base + get_flat_index_z(uvec3(p))];
         if (w == 0u) {
             return 0u;
         }

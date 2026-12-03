@@ -97,10 +97,14 @@ ChunkParam point_param(const ChunkParam &p_param);
 // writeonly): the cascade writes it, the meshers' vertex passes read it.
 ov::str glsl_material_buffer(int p_binding, const char *p_access);
 
-// The coarse normals for the LOD blend (GPUDirectMesher::Settings::lod_blend_cells): coarse_normal, uint per sample
+// The coarse normals for the LOD blend (World::Settings::lod_blend_cells): coarse_normal, uint per sample
 // (indexed like sdf_sample), at the LOD-above lattice points near the chunk faces the chunk's own LOD-above run
 // (last_code(L + 1), the bits a LOD L + 1 chunk samples there) as packSnorm4x8(normal, 1): 0 is none. And COARSE_CELLS.
 ov::str glsl_coarse_buffer(int p_binding, const char *p_access, int p_cells);
+
+// Whether a level shader variant declares and binds the instance table: the fold's, and every variant with the coarse
+// normals (their level 1 folds per sample). level_shader's text and CascadePasses' bindings both ask it.
+bool binds_table(bool p_fold, bool p_coarse);
 
 // Fills /*GLSL_VERTEX_GRADIENT*/ and /*GLSL_ALGORITHM_PASS*/ of the mesher shader: the vertex
 // passes take their normal from cascade_vertex_gradient, since the cascade has no off-lattice evaluation, and

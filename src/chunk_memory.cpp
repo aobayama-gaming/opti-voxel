@@ -74,7 +74,7 @@ void VoxelState::add_new_loaded(ChunkOutput &new_output) {
             fade_pending.push_back(id);
         }
         coverage_changed.insert(id); // its header: pending, or drawn (a dying copy's)
-    } else if (lod_band) {
+    } else if (lod_blend) {
         coverage_changed.insert(id); // its borders, and its neighbours'
     }
 
@@ -197,7 +197,7 @@ void VoxelState::destroy_marked() {
         }
         loaded_chunk.erase(kv.first);
         leaving.erase(kv.first);
-        if (lod_band) {
+        if (lod_blend) {
             border_gone.push_back(kv.first);
             if (borders.erase(kv.first) && dying.has(kv.first)) {
                 coverage_changed.insert(kv.first); // fading out, its overlap drawn whole
@@ -230,7 +230,7 @@ int VoxelState::drawn_lod_at(const ChunkId &p_point) const {
 }
 
 void VoxelState::_update_borders() {
-    if (!lod_band) {
+    if (!lod_blend) {
         return;
     }
     // The chunks a change can concern: itself, every loaded chunk (any LOD) just past one of its faces, and its

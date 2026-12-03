@@ -278,7 +278,7 @@ struct Sim {
     int64_t overlaps = 0;
     int64_t holes = 0;
 
-    int64_t border_mismatches = 0; // LOD band: stored borders != recomputed
+    int64_t border_mismatches = 0; // LOD blend: stored borders != recomputed
     int64_t band_faces = 0; // chunk-frames with a border code (the test sees some)
 
     explicit Sim(uint64_t p_seed, uint32_t p_fade_ms = 0, bool p_band = false) :
@@ -286,7 +286,7 @@ struct Sim {
         state.set_max_lod(SIM_MAX_LOD);
         state.verify = true;
         state.fade_ms = p_fade_ms;
-        state.lod_band = p_band;
+        state.lod_blend = p_band;
     }
 
     int64_t unpaired_dying = 0; // VoxelState::audit_fade, summed
@@ -432,7 +432,7 @@ struct Sim {
         };
         for (const auto &kv : state.loaded_chunk) {
             check_rows(kv.first, kv.second);
-            if (state.lod_band) {
+            if (state.lod_blend) {
                 // The incremental borders = a recompute from scratch.
                 const uint16_t full = ChunkBorders::compute(kv.first, [&](const ChunkId &p) { return state.drawn_lod_at(p); });
                 border_mismatches += state.fade_header(kv.first).borders == full ? 0 : 1;
@@ -713,9 +713,9 @@ TEST_CASE("LOD fade: randomized scans and results over the rule: same destroy, h
     }
 }
 
-// LOD band: every loaded chunk's border codes, kept up to date per change, equal the recompute from scratch at every
+// LOD blend: every loaded chunk's border codes, kept up to date per change, equal the recompute from scratch at every
 // frame, with the fade off and on (pending chunks, hidden and fading sub-cubes, dying chunks).
-TEST_CASE("LOD band: randomized scans and results, incremental borders = recompute") {
+TEST_CASE("LOD blend: randomized scans and results, incremental borders = recompute") {
     for (uint32_t fade_ms : { 0u, 50u }) {
         Sim sim(7, fade_ms, true);
         for (int i = 0; i < 6000 && sim.failures == 0 && sim.border_mismatches == 0; i++) {

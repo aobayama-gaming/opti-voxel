@@ -62,8 +62,6 @@ func _enter_tree() -> void:
 				spawn_tangent = Vector2(uv[0].to_float(), uv[1].to_float())
 			else:
 				push_error("player: --spawn=%s (expected U,V in metres)" % a.trim_prefix("--spawn="))
-		if a == "--ssao=0" and Presets.environment(get_parent()):
-			Presets.environment(get_parent()).ssao_enabled = false
 		if a.begins_with("--ambient=") and Presets.environment(get_parent()):
 			Presets.environment(get_parent()).ambient_light_energy = a.trim_prefix("--ambient=").to_float()
 		for key in ["dig_radius", "dig_length", "spray_radius", "drag_radius", "drag_length"]:

@@ -2,7 +2,6 @@
 
 #include "world_coord.hpp"
 
-#include "chunk_borders.hpp"
 #include "subcube.hpp"
 
 #include <algorithm>
@@ -29,7 +28,7 @@
 //   texel 3          (s, f, n, 0)              the LOD fade (FadeHeader, VoxelState::fades): s its start (the fade
 //                                               clock's low 16 bits, ms), f its flags (FADE_PENDING: not drawn yet,
 //                                               FADE_IN: fading in from s); n what each face has across it for the
-//                                               LOD band (chunk_borders.hpp: 2 bits a face; 0: drawn whole)
+//                                               LOD blend (chunk_borders.hpp: bit f, a coarser chunk across face f)
 //   texel 4          (o0, o1, o2, o3)          the sub-cubes fading out from s (64 bits, as texel 2; all: the
 //                                               chunk). The emit pass writes FADE_PENDING: a new chunk waits for its
 //                                               stamp. Only read while the fade is on (a duration > 0; off, all draws)
@@ -149,7 +148,7 @@ struct FadeHeader {
     uint16_t stamp = 0; // the fade's start (with FADE_IN or a sub-cube fading out)
     uint16_t flags = 0; // FADE_PENDING | FADE_IN
     uint64_t out_mask = 0; // the sub-cubes fading out (Subcube::bit; all: the chunk)
-    uint16_t borders = 0; // what each face has across it, for the LOD band (ChunkBorders; 0: nothing blended)
+    uint16_t borders = 0; // the faces with a coarser chunk across, for the LOD blend (ChunkBorders; 0: nothing blended)
 
     bool operator==(const FadeHeader &p_o) const {
         return stamp == p_o.stamp && flags == p_o.flags && out_mask == p_o.out_mask && borders == p_o.borders;
@@ -223,8 +222,6 @@ inline ov::str glsl_constants() {
         { "PAGE_COVERAGE_FLAG", COVERAGE_FLAG }, { "PAGE_FADE_FLAG", FADE_FLAG }, { "PAGE_PALETTE_WORD_FLAGS", PALETTE_WORD_FLAGS },
         { "PAGE_FADE_TEXEL", FADE_TEXEL }, { "PAGE_FADE_PENDING", FADE_PENDING },
         { "PAGE_FADE_IN", FADE_IN }, { "PAGE_COARSE_TEXEL", COARSE_TEXEL },
-        { "PAGE_BORDER_FACE_BITS", ChunkBorders::FACE_BITS }, { "PAGE_BORDER_FACE_MASK", ChunkBorders::FACE_MASK },
-        { "PAGE_BORDER_COARSER", ChunkBorders::COARSER },
         { "PAGE_POS_BITS", POS_BITS }, { "PAGE_POS_MASK", POS_MASK }, { "PAGE_NORMAL_AXIS_BITS", NORMAL_AXIS_BITS },
         { "PAGE_NORMAL_AXIS_MAX", NORMAL_AXIS_MAX }, { "PAGE_NORMAL_BITS", NORMAL_BITS },
         { "PAGE_PALETTE_LANE_BITS", PALETTE_LANE_BITS }, { "PALETTE_TEX_WIDTH", PALETTE_TEX_WIDTH } };
@@ -250,21 +247,6 @@ vec3 page_decode_normal(uvec4 c) {
     n.x += n.x >= 0.0 ? -t : t;
     n.y += n.y >= 0.0 ? -t : t;
     return normalize(n);
-}
-
-// The LOD blend's weight of a corner at chunk-grid position `local`: 1 on a face with a coarser chunk across it
-// (ChunkBorders codes, header texel PAGE_FADE_TEXEL's z), down to 0 at `cells` cells inside; the largest of the faces.
-float page_lod_blend(uint borders, vec3 local, int skirt_size, float voxel_dim, float cells) {
-    vec3 below = local - float(skirt_size);
-    vec3 above = float(skirt_size) + voxel_dim - local;
-    float t = 0.0;
-    for (int a = 0; a < 3; a++) {
-        uint lo = (borders >> (PAGE_BORDER_FACE_BITS * uint(2 * a))) & PAGE_BORDER_FACE_MASK;
-        uint hi = (borders >> (PAGE_BORDER_FACE_BITS * uint(2 * a + 1))) & PAGE_BORDER_FACE_MASK;
-        t = lo == PAGE_BORDER_COARSER ? max(t, 1.0 - below[a] / cells) : t;
-        t = hi == PAGE_BORDER_COARSER ? max(t, 1.0 - above[a] / cells) : t;
-    }
-    return clamp(t, 0.0, 1.0);
 }
 
 uint page_decode_palette(uvec4 c) {
@@ -366,6 +348,29 @@ vec2 page_quad_fade(uvec4 h1, int row, int first, float corner_scale, int skirt,
         }
     }
     return vec2(fade_in, progress);
+}
+
+// The LOD blend (docs/discovery-lod.md): corner `corner` of quad `quad` of row `row`, at chunk-grid position `local`, with
+// normal n, turns toward its normal on the LOD above (the row's coarse texel) by a weight of 1 on a face with a coarser
+// chunk across it (header texel PAGE_FADE_TEXEL's z, ChunkBorders) down to 0 at `cells` cells inside, the largest of the
+// faces. Reads the page through the shader's page_texel(ivec2), only on rows with PAGE_FADE_FLAG and with cells > 0.
+vec3 page_blend_normal(vec3 n, uvec4 h1, int row, int quad, int corner, vec3 local, int skirt, float dim, float cells) {
+    if (!(cells > 0.0) || (h1.w & (PAGE_FADE_FLAG >> 16u)) == 0u) {
+        return n;
+    }
+    uint borders = page_texel(ivec2(int(PAGE_FADE_TEXEL), row)).z;
+    vec3 below = local - float(skirt);
+    vec3 above = float(skirt) + dim - local;
+    float t = 0.0;
+    for (int a = 0; a < 3; a++) {
+        t = (borders & (1u << uint(2 * a))) != 0u ? max(t, 1.0 - below[a] / cells) : t;
+        t = (borders & (2u << uint(2 * a))) != 0u ? max(t, 1.0 - above[a] / cells) : t;
+    }
+    if (!(t > 0.0)) {
+        return n;
+    }
+    uint coarse = page_texel(ivec2(int(PAGE_COARSE_TEXEL) + quad, row))[corner];
+    return coarse == 0u ? n : normalize(mix(n, page_decode_normal(uvec4(0u, 0u, 0u, coarse)), min(t, 1.0)));
 }
 
 // Whether a fragment at pixel `pixel` is drawn at fade progress f (page_quad_fade): a fixed 4x4 Bayer threshold (time-invariant,

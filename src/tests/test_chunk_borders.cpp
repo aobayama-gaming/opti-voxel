@@ -26,8 +26,8 @@ ChunkId cell(int p_lod, int64_t p_x, int64_t p_y, int64_t p_z) {
     return ChunkId(p_x * span + half, p_y * span + half, p_z * span + half);
 }
 
-uint32_t code(uint16_t p_borders, int p_axis, int p_side) {
-    return ChunkBorders::code(p_borders, ChunkBorders::face(p_axis, p_side));
+bool coarser(uint16_t p_borders, int p_axis, int p_side) {
+    return ChunkBorders::coarser(p_borders, ChunkBorders::face(p_axis, p_side));
 }
 
 } // namespace
@@ -86,17 +86,17 @@ TEST_CASE("Chunk borders: same LOD, coarser, finer, nothing, a 2-LOD jump and a 
         }
     }
     const uint16_t b = borders(drawn, c);
-    CHECK(code(b, 0, -1) == ChunkBorders::SAME);
-    CHECK(code(b, 0, 1) == ChunkBorders::FINER);
-    CHECK(code(b, 1, -1) == ChunkBorders::COARSER);
-    CHECK(code(b, 1, 1) == ChunkBorders::NONE);
-    CHECK(code(b, 2, -1) == ChunkBorders::NONE);
-    CHECK(code(b, 2, 1) == ChunkBorders::NONE);
+    CHECK(!coarser(b, 0, -1));
+    CHECK(!coarser(b, 0, 1));
+    CHECK(coarser(b, 1, -1));
+    CHECK(!coarser(b, 1, 1));
+    CHECK(!coarser(b, 2, -1));
+    CHECK(!coarser(b, 2, 1));
 
     // And from the other side: a finer chunk facing c sees it coarser, the same-LOD neighbour sees it the same.
     const ChunkId fine = px + ChunkId(-2, -2, -2);
-    CHECK(code(borders(drawn, fine), 0, -1) == ChunkBorders::COARSER);
-    CHECK(code(borders(drawn, cell(L, -1, 0, 0)), 0, 1) == ChunkBorders::SAME);
+    CHECK(coarser(borders(drawn, fine), 0, -1));
+    CHECK(!coarser(borders(drawn, cell(L, -1, 0, 0)), 0, 1));
 }
 
 TEST_CASE("Chunk borders: at LOD 0 the four probes are the one neighbour") {
@@ -106,6 +106,6 @@ TEST_CASE("Chunk borders: at LOD 0 the four probes are the one neighbour") {
     drawn.insert(cell(0, 5, 1, -2));
     drawn.insert(cell(1, 1, 0, -1)); // the LOD 1 chunk holding the -x neighbour (cell (3, 1, -2) at LOD 0), not c
     const uint16_t b = borders(drawn, c);
-    CHECK(code(b, 0, 1) == ChunkBorders::SAME);
-    CHECK(code(b, 0, -1) == ChunkBorders::COARSER);
+    CHECK(!coarser(b, 0, 1));
+    CHECK(coarser(b, 0, -1));
 }

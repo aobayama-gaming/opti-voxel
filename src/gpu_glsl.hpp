@@ -19,6 +19,13 @@ float chunk_voxel_dimension(ChunkParam param) {
     return float(param.chunk_size - param.skirt_size * 2);
 }
 
+// How far chunk-grid position g lies inside the chunk's own bounds (skirt_size .. skirt_size + its voxel dimension, the
+// skirt's): to the nearest of its 6 faces, in cells; negative in the skirt. The LOD blend's strip.
+float chunk_face_distance(vec3 g, ChunkParam param) {
+    vec3 inside = min(g - float(param.skirt_size), float(param.skirt_size) + chunk_voxel_dimension(param) - g);
+    return min(inside.x, min(inside.y, inside.z));
+}
+
 )glsl";
 
 inline constexpr const char GLSL_HELPER_FUNCTION[] = R"glsl(

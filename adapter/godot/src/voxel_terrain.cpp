@@ -83,8 +83,8 @@ void VoxelTerrain::_bind_methods() {
     ClassDB::bind_method(D_METHOD("debug_trace_stop"), &VoxelTerrain::debug_trace_stop);
     ClassDB::bind_method(D_METHOD("debug_trace_write", "path"), &VoxelTerrain::debug_trace_write);
     ClassDB::bind_method(D_METHOD("get_process_times_ms"), &VoxelTerrain::get_process_times_ms);
-    ClassDB::bind_method(D_METHOD("set_direct_lod_blend_cells", "cells"), &VoxelTerrain::set_direct_lod_blend_cells);
-    ClassDB::bind_method(D_METHOD("get_direct_lod_blend_cells"), &VoxelTerrain::get_direct_lod_blend_cells);
+    ClassDB::bind_method(D_METHOD("set_lod_blend_cells", "cells"), &VoxelTerrain::set_lod_blend_cells);
+    ClassDB::bind_method(D_METHOD("get_lod_blend_cells"), &VoxelTerrain::get_lod_blend_cells);
     ClassDB::bind_method(D_METHOD("set_direct_batch_size", "size"), &VoxelTerrain::set_direct_batch_size);
     ClassDB::bind_method(D_METHOD("get_direct_batch_size"), &VoxelTerrain::get_direct_batch_size);
     ClassDB::bind_method(D_METHOD("set_direct_pages_per_batch", "pages"), &VoxelTerrain::set_direct_pages_per_batch);
@@ -169,7 +169,7 @@ void VoxelTerrain::_bind_methods() {
     ADD_SIGNAL(MethodInfo("origin_shifted", PropertyInfo(Variant::VECTOR3, "shift")));
     ADD_GROUP("GPU Direct", "direct_");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "direct_batch_size", PROPERTY_HINT_RANGE, "1,1024"), "set_direct_batch_size", "get_direct_batch_size");
-    ADD_PROPERTY(PropertyInfo(Variant::INT, "direct_lod_blend_cells", PROPERTY_HINT_RANGE, "0,16"), "set_direct_lod_blend_cells", "get_direct_lod_blend_cells");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "lod_blend_cells", PROPERTY_HINT_RANGE, vformat("0,%d", GPUDirectMesher::MAX_LOD_BLEND_CELLS)), "set_lod_blend_cells", "get_lod_blend_cells");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "direct_pages_per_batch", PROPERTY_HINT_RANGE, "1,256"), "set_direct_pages_per_batch", "get_direct_pages_per_batch");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "direct_batches_per_frame", PROPERTY_HINT_RANGE, vformat("1,%d", GPUDirectMesher::MAX_BATCHES_PER_FRAME)), "set_direct_batches_per_frame", "get_direct_batches_per_frame");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "direct_gpu_budget_ms", PROPERTY_HINT_RANGE, "0,100,0.1,suffix:ms"), "set_direct_gpu_budget_ms", "get_direct_gpu_budget_ms");
@@ -458,15 +458,15 @@ int VoxelTerrain::get_lod_numbers() const {
     return world->world_file().lods;
 }
 
-void VoxelTerrain::set_direct_lod_blend_cells(int p_cells) {
-    if (!_settable("direct_lod_blend_cells")) {
+void VoxelTerrain::set_lod_blend_cells(int p_cells) {
+    if (!_settable("lod_blend_cells")) {
         return;
     }
-    cfg().direct.lod_blend_cells = p_cells;
+    cfg().lod_blend_cells = p_cells;
 }
 
-int VoxelTerrain::get_direct_lod_blend_cells() const {
-    return cfg().direct.lod_blend_cells;
+int VoxelTerrain::get_lod_blend_cells() const {
+    return cfg().lod_blend_cells;
 }
 
 void VoxelTerrain::set_direct_batch_size(int p_size) {

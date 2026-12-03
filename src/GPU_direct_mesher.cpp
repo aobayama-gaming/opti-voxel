@@ -211,7 +211,8 @@ void GPUDirectMesher::_rt_initialize() {
 
     cascade = new CascadePasses();
     if (!cascade->create(device, sdf, chunk_param, settings.batch_size, buffer_input_chunk, buffer_chunk_param, buffer_sdf, ov::gpu::Buffer(), nullptr,
-                buffer_table_records, buffer_table_list, buffer_material, 0, buffer_coarse, settings.lod_blend_cells)) {
+                buffer_table_records, buffer_table_list, buffer_material, 0, settings.lod_blend_cells > 0 ? buffer_coarse : ov::gpu::Buffer(),
+                settings.lod_blend_cells)) {
         device->free(uniform_set);
         uniform_set = ov::gpu::BindSet(); // nothing dispatches
         rt_failed.store(true, std::memory_order_release);

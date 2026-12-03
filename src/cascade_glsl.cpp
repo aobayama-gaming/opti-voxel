@@ -32,6 +32,7 @@ layout(set = 0, binding = 6, std430) restrict writeonly buffer DebugChannels { v
 /*PARAM_BLOCK*/
 /*TABLE_BUFFERS*/
 /*MATERIAL_BUFFER*/
+/*COARSE_BUFFER*/
 
 // One level of every chunk of a sub-batch: chunk i of the dispatch is input chunk chunk_base + i, scratch
 // slot i. Workgroups: x over the level box bound n_child^3, y over the chunks.
@@ -118,8 +119,9 @@ void main() {
 constexpr const char COARSE_STORE[] = R"glsl(    if (COARSE_CELLS > 0 && pc.j == 1) {
         int cs = chunk_param.chunk_size;
         ivec3 fine = 2 * ivec3(i) - ivec3(lo_lo & 1u);
-        ivec3 inside = min(fine - chunk_param.skirt_size, cs - 1 - chunk_param.skirt_size - fine);
-        if (all(greaterThanEqual(fine, ivec3(0))) && all(lessThan(fine, ivec3(cs))) && min(inside.x, min(inside.y, inside.z)) <= COARSE_CELLS + 2) {
+        // The mesher's coarse_corner reads the 8 points around a corner within COARSE_CELLS: up to 2 cells further.
+        if (all(greaterThanEqual(fine, ivec3(0))) && all(lessThan(fine, ivec3(cs))) &&
+                chunk_face_distance(vec3(fine), chunk_param) <= float(COARSE_CELLS + 2)) {
             vec4 coarse;
             float coarse_pick;
             level_run(p, m, true, coarse, coarse_pick);
@@ -443,12 +445,12 @@ ov::str level_shader(const CascadeSource *p_sdf, bool p_debug, bool p_points, bo
     code = ov::replace_all(code, "/*MATERIAL_STORE*/", material_store);
     const bool coarse = p_coarse_cells >= 0;
     OV_ERR_FAIL_COND_V_MSG(coarse && p_points, ov::str(), "CascadeGLSL: point items have no coarse normals.");
-    code = ov::replace_all(code, "/*TABLE_BUFFERS*/", coarse ? glsl_coarse_buffer(COARSE_BINDING, "writeonly", p_coarse_cells) + "/*TABLE_BUFFERS*/" : ov::str("/*TABLE_BUFFERS*/"));
+    code = ov::replace_all(code, "/*COARSE_BUFFER*/", coarse ? glsl_coarse_buffer(COARSE_BINDING, "writeonly", p_coarse_cells) : ov::str());
     // The fold variant runs level 0 alone (record_level): the store is in the others, with their own per-sample fold.
     code = ov::replace_all(code, "/*COARSE_STORE*/", coarse && !p_fold ? COARSE_STORE : "");
     code = ov::replace_all(code, "/*COARSE_CLEAR*/", coarse ? "    if (COARSE_CELLS > 0 && lod >= top) {\n        coarse_normal[sample_index] = 0u; // no level 1: none\n    }\n" : "");
     code = ov::replace_all(code, "/*STRUCTS*/", ov::str(GLSL_STRUCT_DEFINITION) + ov::str(GLSL_FRAME_STRUCTS));
-    code = ov::replace_all(code, "/*TABLE_BUFFERS*/", p_fold || coarse ? p_sdf->get_table_glsl(TABLE_RECORD_BINDING, TABLE_LIST_BINDING) : ov::str());
+    code = ov::replace_all(code, "/*TABLE_BUFFERS*/", binds_table(p_fold, coarse) ? p_sdf->get_table_glsl(TABLE_RECORD_BINDING, TABLE_LIST_BINDING) : ov::str());
     code = ov::replace_all(code, "/*HELPERS*/", ov::str(GLSL_HELPER_FUNCTION) + GPUFrame::glsl_functions() + (p_points ? GPUFrame::glsl_point_frame() : ov::str()) + GPUFrame::glsl_int64() + ov::str(GLSL_EXACT_NOISE));
     code = ov::replace_all(code, "/*TERRAIN_SDF*/", p_sdf->get_glsl_code(params) + (p_fold ? (cubes ? ov::str(LEVEL_POINT) : ov::str()) + p_sdf->get_sample_fold_glsl(cubes ? LOCAL_SIZE : 0) : ov::str()) + (coarse && !p_fold ? p_sdf->get_sample_fold_glsl(0) : ov::str()));
     // The op table's helpers (the climate's duals, smooth min, curves, the forms' own; the base's stretch is get_glsl_code's), the
@@ -475,6 +477,10 @@ ChunkParam point_param(const ChunkParam &p_param) {
     ChunkParam p = p_param;
     p.skirt_size = 0;
     return p;
+}
+
+bool binds_table(bool p_fold, bool p_coarse) {
+    return p_fold || p_coarse;
 }
 
 ov::str glsl_coarse_buffer(int p_binding, const char *p_access, int p_cells) {

@@ -94,7 +94,7 @@ private:
         float view_right[4];
         float view_up[4];
         float shadow[4]; // on, normal offset (metres), a texel in uv
-        float look[4]; // graded, the sky light's energy, the sky's exposure
+        float look[4]; // graded, the sky light's energy, the sky's exposure, the LOD blend's cells
         int32_t ints[4]; // skirt_size, debug_view, the fade clock (ms, its bits), the fade's duration (ms)
         float floats[4]; // pos_scale, voxel_size, time, 1 in the shadow pass
     };
