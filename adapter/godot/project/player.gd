@@ -325,11 +325,11 @@ func _input(event: InputEvent) -> void:
 		_save_edits()
 
 	# V cycles the debug views (VoxelTerrain.debug_view): shaded, normals, LOD, page, wireframe, chunk, group, quad, faceted,
-	# material, biome, coverage, LOD fade (12-14; 10 / 11 are the bench's bark probe). B toggles the biome view.
+	# material, biome, coverage, LOD fade, LOD blend (12-15; 10 / 11 are the bench's bark probe). B toggles the biome view.
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_V:
 		var terrain := _terrain()
 		if terrain:
-			var views := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14]
+			var views := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15]
 			terrain.debug_view = views[(views.find(terrain.debug_view) + 1) % views.size()]
 			print("debug view ", terrain.debug_view)
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_B:

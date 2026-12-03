@@ -135,7 +135,8 @@ Every check tool in detail. The short list of what to run when is in `CLAUDE.md`
   8 faceted (clay, per-triangle normals: crisp creases; the shapes scene starts in it), 9 material (palette ids),
   10 / 11 the bark seam probe (raw bytes, `bench.gd --probe`), 12 biome (each material's debug colour: a climate's
   biomes; B toggles it in the player), 13 coverage (hidden quads magenta, see Coverage), 14 LOD fade (chunks fading in
-  cyan, fading out magenta; `--lod_fade=S`, docs/discovery-lod.md). The player's `--spawn=U,V`
+  cyan, fading out magenta; `--lod_fade=S`, docs/discovery-lod.md), 15 LOD blend (red by the weight toward the coarser
+  LOD's normal, yellow in a strip with no coarse normal: a bug; `--lod_blend=N`). The player's `--spawn=U,V`
   (metres along the base's tangent plane, `VoxelTerrain.get_tangent_position`) starts it above that point.
 - `res://debug/spike.tscn` (`QuadPoolSpike` over the core's `QuadPoolCheck`): isolated test of the GPU -> page path (write, indirect
   count, kills) with CPU verification; run it after touching `QuadPagePool`.

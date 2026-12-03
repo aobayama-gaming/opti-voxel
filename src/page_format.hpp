@@ -360,9 +360,10 @@ vec2 page_quad_fade(uvec4 h1, int row, int first, float corner_scale, int skirt,
 // normal n, turns toward its normal on the LOD above (the row's coarse texel) by a weight of 1 on a face with a coarser
 // chunk across it (header texel PAGE_FADE_TEXEL's z, ChunkBorders) down to 0 at `cells` cells inside, the largest of the
 // faces. Reads the page through the shader's page_texel(ivec2), only on rows with PAGE_FADE_FLAG and with cells > 0.
-vec3 page_blend_normal(vec3 n, uvec4 h1, int row, int quad, int corner, vec3 local, int skirt, float dim, float cells) {
+// page_blend_weight is that weight (0: no blend), page_blend_coarse the corner's coarse normal word (0: none).
+float page_blend_weight(uvec4 h1, int row, vec3 local, int skirt, float dim, float cells) {
     if (!(cells > 0.0) || (h1.w & (PAGE_FADE_FLAG >> 16u)) == 0u) {
-        return n;
+        return 0.0;
     }
     uint borders = page_texel(ivec2(int(PAGE_FADE_TEXEL), row)).z;
     vec3 below = local - float(skirt);
@@ -372,11 +373,20 @@ vec3 page_blend_normal(vec3 n, uvec4 h1, int row, int quad, int corner, vec3 loc
         t = (borders & (1u << uint(2 * a))) != 0u ? max(t, 1.0 - below[a] / cells) : t;
         t = (borders & (2u << uint(2 * a))) != 0u ? max(t, 1.0 - above[a] / cells) : t;
     }
+    return min(t, 1.0);
+}
+
+uint page_blend_coarse(int row, int quad, int corner) {
+    return page_texel(ivec2(int(PAGE_COARSE_TEXEL) + quad, row))[corner];
+}
+
+vec3 page_blend_normal(vec3 n, uvec4 h1, int row, int quad, int corner, vec3 local, int skirt, float dim, float cells) {
+    float t = page_blend_weight(h1, row, local, skirt, dim, cells);
     if (!(t > 0.0)) {
         return n;
     }
-    uint coarse = page_texel(ivec2(int(PAGE_COARSE_TEXEL) + quad, row))[corner];
-    return coarse == 0u ? n : normalize(mix(n, page_decode_normal(uvec4(0u, 0u, 0u, coarse)), min(t, 1.0)));
+    uint coarse = page_blend_coarse(row, quad, corner);
+    return coarse == 0u ? n : normalize(mix(n, page_decode_normal(uvec4(0u, 0u, 0u, coarse)), t));
 }
 
 // Whether a fragment at pixel `pixel` is drawn at fade progress f (page_quad_fade): a fixed 4x4 Bayer threshold (time-invariant,

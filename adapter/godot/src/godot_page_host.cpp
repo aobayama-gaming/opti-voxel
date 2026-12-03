@@ -163,6 +163,12 @@ void vertex() {
     vec3 in3 = min(local - lo, lo + voxel_dim - local);
     float push = clamp(-min(in3.x, min(in3.y, in3.z)), 0.0, 1.0) * skirt_depth_m[min(lod, 31)];
     v_height = base_altitude(world) + push / max(dot(n, base_up(world)), 0.2);
+    if (debug_view == 15) {
+        // The LOD blend view reads its weight from v_height (no height colours there; no interpolant added): the weight,
+        // -1 in the strip with no coarse normal.
+        float t = page_blend_weight(h1, INSTANCE_ID, local, skirt_size, voxel_dim, lod_blend_cells);
+        v_height = t > 0.0 && page_blend_coarse(INSTANCE_ID, VERTEX_ID / 4, corner) == 0u ? -1.0 : t;
+    }
 
     VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
     NORMAL = normalize(mat3(VIEW_MATRIX) * n);
@@ -233,6 +239,10 @@ void fragment() {
         albedo = coverage == 2 ? vec3(0.9, 0.1, 0.9) : (coverage == 1 ? vec3(1.0, 0.5, 0.0) : albedo);
     } else if (debug_view == 14) {
         albedo = v_fade.y > 0.0 ? vec3(0.9, 0.1, 0.9) : (v_fade.x < 1.0 ? vec3(0.1, 0.8, 0.9) : albedo);
+    } else if (debug_view == 15) {
+        // LOD blend: grey, red by the weight toward the coarser LOD's normal, yellow where it has no coarse normal.
+        albedo = v_height < 0.0 ? vec3(1.0, 0.85, 0.0) : mix(vec3(0.45), vec3(1.0, 0.05, 0.05), clamp(v_height, 0.0, 1.0));
+        emission = vec3(0.0);
     } else if (debug_view == 10 || debug_view == 11) {
         // Bark seam probe (bench.gd --probe, read by tools/bark_seams.py): bytes, written through the inverse of the
         // sRGB encoding (the bench sets a linear tonemapper, no grade, glow or fog; SPECULAR 0 below), so each
