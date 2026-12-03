@@ -112,8 +112,9 @@ void main() {
 }
 )glsl";
 
-// Level 1 of a chunk (the LOD above its own) near its faces: the run a LOD L + 1 chunk ends with (last_code(L + 1): the
-// same bits it samples there), its normal stored at the point's fine sample (2 i minus lo_L's parity; glsl_coarse_buffer).
+// Level 1 of a chunk (the LOD above its own) near its faces: the sample a LOD L + 1 chunk takes there (the run it ends
+// with, last_code(L + 1), then its instances folded per sample from this chunk's list at LOD L + 1), its normal stored
+// at the point's fine sample (2 i minus lo_L's parity; glsl_coarse_buffer).
 constexpr const char COARSE_STORE[] = R"glsl(    if (COARSE_CELLS > 0 && pc.j == 1) {
         int cs = chunk_param.chunk_size;
         ivec3 fine = 2 * ivec3(i) - ivec3(lo_lo & 1u);
@@ -122,7 +123,9 @@ constexpr const char COARSE_STORE[] = R"glsl(    if (COARSE_CELLS > 0 && pc.j ==
             vec4 coarse;
             float coarse_pick;
             level_run(p, m, true, coarse, coarse_pick);
-            vec3 g = cascade_terrain_sdf(coarse, p, m).xyz;
+            uint coarse_material;
+            float coarse_skirt;
+            vec3 g = cascade_sample_sdf(coarse, p, m, p, p, pc.chunk_base + c, coarse_material, coarse_skirt).xyz;
             coarse_normal[(pc.chunk_base + c) * uint(cs * cs * cs) + uint(fine.x + cs * (fine.y + cs * fine.z))] =
                     packSnorm4x8(vec4(g / max(length(g), 1e-20), 1.0));
         }
@@ -441,12 +444,13 @@ ov::str level_shader(const CascadeSource *p_sdf, bool p_debug, bool p_points, bo
     const bool coarse = p_coarse_cells >= 0;
     OV_ERR_FAIL_COND_V_MSG(coarse && p_points, ov::str(), "CascadeGLSL: point items have no coarse normals.");
     code = ov::replace_all(code, "/*TABLE_BUFFERS*/", coarse ? glsl_coarse_buffer(COARSE_BINDING, "writeonly", p_coarse_cells) + "/*TABLE_BUFFERS*/" : ov::str("/*TABLE_BUFFERS*/"));
-    code = ov::replace_all(code, "/*COARSE_STORE*/", coarse ? COARSE_STORE : "");
+    // The fold variant runs level 0 alone (record_level): the store is in the others, with their own per-sample fold.
+    code = ov::replace_all(code, "/*COARSE_STORE*/", coarse && !p_fold ? COARSE_STORE : "");
     code = ov::replace_all(code, "/*COARSE_CLEAR*/", coarse ? "    if (COARSE_CELLS > 0 && lod >= top) {\n        coarse_normal[sample_index] = 0u; // no level 1: none\n    }\n" : "");
     code = ov::replace_all(code, "/*STRUCTS*/", ov::str(GLSL_STRUCT_DEFINITION) + ov::str(GLSL_FRAME_STRUCTS));
-    code = ov::replace_all(code, "/*TABLE_BUFFERS*/", p_fold ? p_sdf->get_table_glsl(TABLE_RECORD_BINDING, TABLE_LIST_BINDING) : ov::str());
+    code = ov::replace_all(code, "/*TABLE_BUFFERS*/", p_fold || coarse ? p_sdf->get_table_glsl(TABLE_RECORD_BINDING, TABLE_LIST_BINDING) : ov::str());
     code = ov::replace_all(code, "/*HELPERS*/", ov::str(GLSL_HELPER_FUNCTION) + GPUFrame::glsl_functions() + (p_points ? GPUFrame::glsl_point_frame() : ov::str()) + GPUFrame::glsl_int64() + ov::str(GLSL_EXACT_NOISE));
-    code = ov::replace_all(code, "/*TERRAIN_SDF*/", p_sdf->get_glsl_code(params) + (p_fold ? (cubes ? ov::str(LEVEL_POINT) : ov::str()) + p_sdf->get_sample_fold_glsl(cubes ? LOCAL_SIZE : 0) : ov::str()));
+    code = ov::replace_all(code, "/*TERRAIN_SDF*/", p_sdf->get_glsl_code(params) + (p_fold ? (cubes ? ov::str(LEVEL_POINT) : ov::str()) + p_sdf->get_sample_fold_glsl(cubes ? LOCAL_SIZE : 0) : ov::str()) + (coarse && !p_fold ? p_sdf->get_sample_fold_glsl(0) : ov::str()));
     // The op table's helpers (the climate's duals, smooth min, curves, the forms' own; the base's stretch is get_glsl_code's), the
     // subdivision, then the program.
     const ov::str helpers = Climate::shared_helpers_glsl() + Climate::smooth_min_glsl() + Climate::curve_at_glsl() + Terrain::glsl_helpers();

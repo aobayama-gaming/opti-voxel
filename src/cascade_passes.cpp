@@ -101,6 +101,7 @@ bool CascadePasses::_create(ov::gpu::Device *p_device, const SDFBase *p_sdf, int
     if (p_material.is_valid()) {
         bindings.push_back({ uint32_t(CascadeGLSL::MATERIAL_BINDING), BufferKind::STORAGE, p_material });
     }
+    OV_ERR_FAIL_COND_V_MSG(p_coarse.is_valid() && !table, false, "CascadePasses: the coarse normals fold the instances: they need the table.");
     if (p_coarse.is_valid()) {
         bindings.push_back({ uint32_t(CascadeGLSL::COARSE_BINDING), BufferKind::STORAGE, p_coarse });
     }
@@ -125,7 +126,8 @@ bool CascadePasses::_create(ov::gpu::Device *p_device, const SDFBase *p_sdf, int
     }
     for (int v = 0; v < VARIANTS; v++) {
         if (pipeline[v].is_valid()) {
-            std::vector<Binding> own = (v & 1) ? fold_bindings : bindings;
+            // With the coarse normals every variant folds (the coarse store's per-sample fold, CascadeGLSL::level_shader).
+            std::vector<Binding> own = (v & 1) || p_coarse.is_valid() ? fold_bindings : bindings;
             own.push_back({ uint32_t(CascadeGLSL::PARAM_BINDING), BufferKind::UNIFORM, params[v] });
             uniform_set[v] = device->create_bind_set(pipeline[v], own);
         }
