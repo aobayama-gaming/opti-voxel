@@ -8,7 +8,7 @@
 #include <cmath>
 
 Weather::Weather(const WorldFile::Weather &p_weather, const BaseSurface &p_base, double p_voxel_m, uint32_t p_seed, ForcingFn p_forcing) :
-        settings(p_weather), cells(p_weather.grid), base(p_base), voxel_m(p_voxel_m), forcing(std::move(p_forcing)) {
+        settings(p_weather), cells(p_weather.grid), base(p_base), forcing(std::move(p_forcing)) {
     params.radius_m = p_base.get_radius() * p_voxel_m;
     params.prevailing_mps = p_weather.prevailing_mps;
     params.storm_m = p_weather.storm_m;
