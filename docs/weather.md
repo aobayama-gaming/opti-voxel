@@ -10,6 +10,58 @@ Status: the grid (`src/weather_grid.*`), the simulation (`src/weather_sim.*`), i
 in, and the mixer edits a biome's weather and plays a world's as a time-lapse. Later steps at the end. Planets only: the weather is simulated over a sphere, never over a
 flat shape or a torus (decided with the user, 2026-11-24: the engine is for planets).
 
+**Being replaced** (decided with the user, 2026-12-04): the weather moves onto the GPU fluid (`docs/fluid.md`), an
+isotropic 3D simulation in a cubic octree refined by height, over any base (sphere, torus, flat). "The rewrite" below
+is its plan; the sections after it describe what is in `dev` until the rewrite's last PR deletes it.
+
+## The rewrite (plan, 2026-12-04)
+Why: `WeatherSim` (the sections below) is 2D shallow water, judged a failure in game (one flat deck, no typhoons,
+2026-11-25). Its replacement on `feature/weather-levels` (33 commits, never merged: a non-hydrostatic moist Boussinesq
+fluid on the cube sphere times stretched levels) passed the dry boundary layer (0.625 w*) and BOMEX (cover 0.112, the
+paper's 0.13), but a tick costs ~250 ms of CPU at 70 cells a face side (so it ticks at 2 Hz), its clouds were limited by
+the resolution the CPU affords (a thermal 2-3 cells wide), its grid is a sphere's only, and its convection, rain,
+radiation and ground are per column. The tiny planet is the game (the user, 2026-12-04: many small planets, one
+simulation each); on it the air is as tall as the planet is wide, so the weather is a user of the cubic-octree fluid.
+
+**What the weather adds to the fluid** (each a 3D operator or local to a cell; no per-column code):
+- **Fields:** potential temperature, vapour, cloud water, rain (the fluid's scalars), the buoyancy `g ((theta -
+  theta_ref) / theta_ref + 0.61 (q_v - q_v,ref) - q_c - q_r)` along the local gravity against the reference state, a
+  function of the height (the column model's sounding, its constants and its lessons kept: the start saturates at the
+  mixed layer's top, the air over the inversion on the moist adiabat, `docs/fluid.md` "Gravity and height").
+- **Microphysics:** Kessler's warm rain as the column model ported it from DCMIP2016 (`kessler.f90`), per cell: the
+  saturation adjustment, autoconversion, accretion, evaporation. Its rain falls through the fluid's one advection
+  scheme, at the wind plus the terminal speed along `-n` (no column loop).
+- **Radiation:** clear air relaxed to its equilibrium (Held & Suarez, the column model's `relax_days`, local); a
+  cloud's longwave cooling and the sunlight reaching the ground both from the cloud water's optical depth along a ray,
+  one march function for any direction (up for the longwave, towards the sun for the shade): cloud shadows fall where
+  the sun puts them, on slopes too.
+- **The ground:** every cut cell's wetted area is ground. Its state is a force-restore slab (Deardorff 1978, the column
+  model's) on the sun's angle to the ground's own normal (the SDF's, so a south slope warms first), its biome weather
+  (`ground_k`, `thermal_inertia`, `wetness`, `z0_m`, `storms`) sampled once at its point, the bulk fluxes into the cell
+  through its wetted area. The ground's later state (frost, snow, puddles) is the weather's to keep and the page
+  shader's to draw; it never changes the SDF.
+- **Dropped from the column model:** the shallow convection (EDMF: resolved at 25 m), the partial cloud (added back
+  only if BOMEX at 25 m asks for it), the cube sphere grid, the stretched levels, the surface exchange's x15-40 twist
+  (measured again at 25 m before keeping any).
+- **The render:** the clouds read the cloud water through the fluid's indirection grid and brick pool (trilinear in a
+  brick, the aprons make the bricks meet), two states blended in time, the noise only its texture (`0.5 + u`, as now).
+- **Queries and gameplay:** a per-ground-cell summary (wind, rain, temperature, vapour, cloud over it) read back each
+  tick: the player's HUD, the leaves' sway, the sea later.
+- **Checks** (GPU, headless through `ov_dawn`): **BOMEX** (Siebesma et al. 2003: cover ~0.13 near the base), **sea
+  fog** (the column model's case), the **warm-core vortex** on an f-plane (Reed & Jablonowski, DCMIP2016) growing into
+  a typhoon, a **mountain** with moist air blowing over it making a cap cloud, an **hour** on the tiny planet and on a
+  torus with nothing drifting (energy, water, mean temperature). Each with the numbers it must hit, in its PR.
+
+**PR order** (after the fluid's five, `docs/fluid.md`):
+6. Moist fields and Kessler, the rain through the advection; BOMEX, sea fog.
+7. The ground: cut cells' ground state, the sun and the day, biome forcing, radiation with the ray march; the hour on
+   the tiny planet.
+8. The weather in `World` (the GPU tick paced over frames, the queries, stats, the report and the mixer's time-lapse on
+   the new state); `WeatherSim`, `WeatherGrid` and their tests deleted, the planet file's `weather` block replaced.
+9. The clouds drawn from the fluid's state (Godot, then Dawn).
+10. The torus and the flat (a wrapped tile) planets; the typhoon and the mountain cloud.
+`feature/weather-levels` stays unmerged as the reference for constants, benchmarks and lessons; its code is not ported.
+
 ## Grid
 `WeatherGrid` (`src/weather_grid.*`, engine-free, double): the planet's directions as an equiangular cube sphere, 6 faces
 of N x N cells.
@@ -126,5 +178,5 @@ Agreed with the user (2026-11-24). Stacked PRs, `feature/weather-*`:
    layer and the clouds over a flat shape or a torus are removed (one path: the simulation's).
 5. **Mixer:** a biome's weather edited in the mixer, a time-lapse of the world's weather.
 
-Later: curl-noise gusts, the FFT sea reading the wind (U10, fetch, swell), rain and ground wetness, saving the weather,
-the GPU if the CPU tick is too slow.
+Later: curl-noise gusts, the FFT sea reading the wind (U10, fetch, swell), rain and ground wetness, saving the weather.
+Superseded by "The rewrite" above.
