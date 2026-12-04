@@ -135,7 +135,10 @@ Every check tool in detail. The short list of what to run when is in `CLAUDE.md`
   8 faceted (clay, per-triangle normals: crisp creases; the shapes scene starts in it), 9 material (palette ids),
   10 / 11 the bark seam probe (raw bytes, `bench.gd --probe`), 12 biome (each material's debug colour: a climate's
   biomes; B toggles it in the player), 13 coverage (hidden quads magenta, see Coverage), 14 LOD fade (chunks fading in
-  cyan, fading out magenta; `--lod_fade=S`, docs/discovery-lod.md). The player's `--spawn=U,V`
+  cyan, fading out magenta; `--lod_fade=S`, docs/discovery-lod.md), 15 fluid cells (the fluid's octree over the shaded
+  terrain, a planet only: docs/fluid.md "The debug view"). The ids and names are one table, `src/debug_views.hpp`
+  (`VoxelTerrain.get_debug_views`): the player's HUD names the view shown on its first line, V steps through them and
+  F1 lists them all by number. The player's `--spawn=U,V`
   (metres along the base's tangent plane, `VoxelTerrain.get_tangent_position`) starts it above that point.
 - `res://debug/spike.tscn` (`QuadPoolSpike` over the core's `QuadPoolCheck`): isolated test of the GPU -> page path (write, indirect
   count, kills) with CPU verification; run it after touching `QuadPagePool`.

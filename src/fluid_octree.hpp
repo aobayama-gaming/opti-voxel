@@ -35,6 +35,8 @@ public:
             ov::str *r_refusal = nullptr);
 
     Sample sample(const double p_m[3]) const;
+    // The base's altitude (m) and unit up at p_m: sample without the terrain.
+    double altitude_m(const double p_m[3], double r_up[3]) const;
     // A box holding every point whose altitude is under p_top_m.
     void bounds(double p_top_m, double r_min[3], double r_max[3]) const;
     // The most the terrain's height (and so the air's depth) changes per metre: the build's bounds widen by it.

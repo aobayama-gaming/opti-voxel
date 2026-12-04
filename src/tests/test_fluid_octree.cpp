@@ -2,6 +2,8 @@
 
 #include "base_surface.hpp"
 #include "fluid_octree.hpp"
+#include "fluid_world.hpp"
+#include "sdf_cascade.hpp"
 
 #include <cmath>
 #include <memory>
@@ -319,7 +321,8 @@ TEST_CASE("FluidOctree: gravity and height from the base, sphere and torus") {
     FluidOctree::Settings s;
     s.top_m = 1500.0;
     FluidOctree t;
-    CHECK_OR_RETURN(FluidOctree::build(*torus, s, t));
+    const bool built = FluidOctree::build(*torus, s, t); // built once: the macro reads its condition twice
+    CHECK_OR_RETURN(built);
     worst_up = worst_h = 0.0;
     for (size_t b = 0; b < t.bricks().size(); b += 5) {
         double p[3];
@@ -389,4 +392,91 @@ TEST_CASE("FluidOctree: refusals") {
     CHECK(!FluidOctree::build(sphere(), s, tree, &why));
     CHECK(!FluidOctree::build(sphere(), FluidOctree::Settings(), tree, &why, 100));
     CHECK(tree.bricks().empty());
+}
+
+TEST_CASE("FluidWorld: the read LOD is the coarsest lattice under a quarter cell") {
+    CHECK(FluidWorld::read_lod(0.05, 15, 50.0) == 7); // 6.4 m <= 12.5 m < 12.8 m
+    CHECK(FluidWorld::read_lod(0.05, 4, 50.0) == 3); // the world's LODs cap it
+    CHECK(FluidWorld::read_lod(1.0, 15, 2.0) == 0);
+}
+
+TEST_CASE("FluidWorld: the cell lines are each brick's surface lattice, coloured by level") {
+    const FluidOctree &tree = sphere_tree();
+    FluidWorld::Lines lines;
+    FluidWorld::cell_lines(tree, lines);
+    CHECK_OR_RETURN(lines.points.size() == tree.bricks().size() * FluidWorld::BRICK_SEGMENTS * 2);
+    CHECK(lines.colors.size() == lines.points.size());
+    int bad = 0;
+    for (size_t b = 0; b < tree.bricks().size(); b++) {
+        const int level = tree.bricks()[b].level;
+        const float brick = float(tree.brick_m(level));
+        const ov::Color edge = FluidWorld::level_color(level);
+        for (int s = 0; s < FluidWorld::BRICK_SEGMENTS; s++) {
+            const size_t i = (b * FluidWorld::BRICK_SEGMENTS + size_t(s)) * 2;
+            const Float3 d = lines.points[i + 1] - lines.points[i];
+            const float along = std::fabs(d.x) + std::fabs(d.y) + std::fabs(d.z);
+            const int axes = int(d.x != 0.0f) + int(d.y != 0.0f) + int(d.z != 0.0f);
+            const ov::Color c = lines.colors[i];
+            bad += axes != 1 || std::fabs(along - brick) > 1e-3f * brick || c.r != edge.r || c.g != edge.g || c.b != edge.b;
+        }
+    }
+    CHECK(bad == 0);
+}
+
+TEST_CASE("FluidWorld: on tiny.world.json the ground lies in the finest bricks") {
+    WorldFile world;
+    const ov::str loaded = WorldFile::load("res://worlds/tiny.world.json", world); // once: the macro reads its condition twice
+    CHECK_OR_RETURN(loaded.empty());
+    const FluidOctree::Settings settings;
+    const FluidWorld::Built built = FluidWorld::build(world, settings);
+    CHECK(built.error.empty());
+    CHECK_OR_RETURN(built.tree != nullptr);
+    const FluidOctree &tree = *built.tree;
+    CHECK(built.lines.points.size() == tree.bricks().size() * FluidWorld::BRICK_SEGMENTS * 2);
+    // The ground the build read, from an SDF configured the same way.
+    SDFCascade sdf;
+    ChunkParam param;
+    const ov::str configured = sdf.configure_world(world, param);
+    CHECK_OR_RETURN(configured.empty());
+    const std::unique_ptr<FluidGround> ground = FluidWorld::ground(sdf, world.voxel_m, world.lods, settings.cell_m);
+    CHECK_OR_RETURN(ground != nullptr);
+    // Along deterministic directions: the ground (the terrain function's sign change, by bisection), then 1 m over it.
+    Points points;
+    int found = 0, coarse = 0, missing = 0;
+    for (int n = 0; n < 200; n++) {
+        double dir[3];
+        const double lo[3] = { -1.0, -1.0, -1.0 }, hi[3] = { 1.0, 1.0, 1.0 };
+        points.in_box(lo, hi, dir);
+        const double len = length(dir);
+        if (len < 0.1 || len > 1.0) {
+            continue;
+        }
+        auto at = [&](double p_r, double r_p[3]) {
+            for (int a = 0; a < 3; a++) {
+                r_p[a] = dir[a] / len * p_r;
+            }
+        };
+        auto height = [&](double p_r) {
+            double p[3];
+            at(p_r, p);
+            return ground->sample(p).terrain_m;
+        };
+        double in = 500.0, out = 4900.0;
+        if (!(height(in) < 0.0 && height(out) > 0.0)) {
+            continue;
+        }
+        for (int i = 0; i < 40; i++) {
+            const double mid = 0.5 * (in + out);
+            (height(mid) < 0.0 ? in : out) = mid;
+        }
+        double p[3];
+        at(out + 1.0, p);
+        const int b = tree.find(p);
+        found++;
+        missing += b < 0;
+        coarse += b >= 0 && tree.bricks()[size_t(b)].level != 0;
+    }
+    CHECK(found > 100);
+    CHECK(missing == 0);
+    CHECK(coarse == 0);
 }

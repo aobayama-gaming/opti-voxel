@@ -31,11 +31,14 @@ not planned. The user commits to tiny planets (2026-12-04): many of them, one si
   the terrain SDF's distance, not the base's, so fine cells hug the mountains too (where their clouds form). Bands in
   the planet file, `levels: [{ "up_to_m": 400 }, { "up_to_m": 1200 }, { "up_to_m": 3000 }]` by default: 25 m cells to
   400 m, 50 m to 1200 m, 100 m to the top. A brick takes the finest level any of its points needs.
-- **The build** (`FluidOctree::build`, CPU, once): from the coarsest bricks over the ground's box down. A brick's centre
+- **The build** (`FluidOctree::build`, CPU, once): from the coarsest bricks over the ground's box down, a level at a
+  time (`refine`: the level's bricks classified in `parallel_for`, then their leaves kept and the split ones' children
+  taken to the next level; the 2:1 balance's splits go through it too). A brick's centre
   decides first (the distances are bounds, so every point is within its half diagonal of them): no air possible,
   dropped; the centre itself in a finer band, split into 8; even its lowest possible point in its band, kept. Only an
   undecided brick reads 5^3 points over it (every 2 cells, the cut lattice's even points; every point within `0.22 side`
-  of one) for tighter bounds. The cut cells and the frames run per brick in `parallel_for`.
+  of one) for tighter bounds. The cut cells and the frames run per brick in `parallel_for` (the frames read the base
+  only, `FluidGround::altitude_m`, never the terrain).
 - **2:1 balance:** a brick's neighbours (faces, edges, corners) are at most one level apart: after the build every brick
   more than one level coarser than a neighbour is split, until none is (test: every brick's 26 sides).
 - **Bricks sit on the global lattice**, so a band ends on a brick's edge, not at its height: a coarser brick straddling a
@@ -48,9 +51,15 @@ not planned. The user commits to tiny planets (2026-12-04): many of them, one si
   terrain at a point, given its altitude, with a declared `slope` (the most it changes per metre, at least 1). The bands
   read the height as it is (so they are metres over the ground whatever the slope), the bounds widen their reach by the
   slope. None: the base itself. The function is called from the build's `parallel_for`: it must be reentrant. Positions
-  are metres from the base's centre. A flat base is refused until the wrapped tile. The terrain's SDF comes in with the
-  weather's wiring (the cascade only exists on lattice points: the adapter rounds to voxels and declares its slope, its
-  own PR). A runtime edit (digging) rebuilds the bricks it touches: later, its own PR. Past `MAX_BRICKS` (2^20, a build
+  are metres from the base's centre. A flat base is refused until the wrapped tile.
+- **Over a world's terrain** (`FluidWorld`, `fluid_world.hpp`): the terrain function is the cascade's `ground_field`
+  (thread-safe) at the point rounded to a voxel, read at the coarsest LOD whose lattice step is under a quarter cell
+  (`read_lod`: LOD 7 at 5 cm voxels and 50 m cells), its distance taken as the height (never more, so the bands come
+  out at least as fine as asked) with slope `SDF_SLOPE` 2 (the cascade's distance isn't a strict bound, and a coarse
+  LOD extends its lattice reading along the gradient). `FluidWorld::build(world file)` configures an SDF of its own from
+  the file (a running world is never read: its edits are left out) and builds the octree and its lines;
+  `FluidWorld::Builder` runs it on a worker of its own (a pool task couldn't: the build's `parallel_for` waits).
+  Test: on `tiny.world.json`, 1 m over the ground along 200 directions is always a finest brick. A runtime edit (digging) rebuilds the bricks it touches: later, its own PR. Past `MAX_BRICKS` (2^20, a build
   argument) the build refuses: a settings mistake, not a world.
 - **Size, measured** on the 2 km sphere with 3 km of air (2026-12-04, the build's own counts):
 
@@ -61,8 +70,16 @@ not planned. The user commits to tiny planets (2026-12-04): many of them, one si
   | 25 m | 200, 600, 1400 | 5232, 1432, 944, 72 | 3.93M | 2536 | 0.33 s |
 
   The plan's estimate was 2.6M at 25 m: the lattice costs 1.5-2.2x; a fourth level wins a third back. Uniform 25 m
-  would be ~31M. The first PRs run at 50 m; the band sizes are data. The build times are with the analytic base: the
-  terrain SDF's cost comes with it (a cache of the lattice's samples, shared by neighbouring bricks, is the lever then).
+  would be ~31M. The first PRs run at 50 m; the band sizes are data. The build times above are with the analytic base.
+  Over `tiny.world.json`'s terrain (2 km, 819 m of relief) at 50 m: 3444 bricks, 1.76M cells, 1.5 s, of which the cut
+  cells' corners (9^3 SDF reads per cut brick, ~20 us each at LOD 7) are 1.45 s and the refinement 64 ms. The lever
+  is a cache of the corner samples shared by neighbouring bricks (each face's 81 are read twice), then fewer reads in
+  a cut brick's cells far from the ground.
+- **The debug view** "Fluid cells" (`DebugView::FLUID_CELLS`, 15; the player's V or F1): the Godot adapter's
+  `FluidCellView` (a child of the terrain) asks the `Builder` for the world's octree the first time the view comes on and
+  draws `FluidWorld::cell_lines` over the shaded terrain: per brick the cell lattice on its six faces, its edges
+  brighter, the finest level green, then yellow, blue, magenta. The HUD names the bricks, cells, levels and the build
+  time. A flat world draws nothing and says why.
 - **Indexing:** a brick table (level, integer brick coordinates, its cut block) in a fixed order (level, z, y, x), and
   26 neighbour slots per brick (`FluidOctree::Neighbour`): `SAME` a brick of its level, `COARSER` the brick one level up
   holding the region, `FINER` a run of `finer()` listing the region's children that touch it (a face 4, an edge 2, a

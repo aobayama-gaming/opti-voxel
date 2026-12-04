@@ -89,9 +89,13 @@ std::unique_ptr<FluidGround> FluidGround::create(const BaseSurface &p_base, doub
 
 FluidGround::Sample FluidGround::sample(const double p_m[3]) const {
     Sample s;
-    s.height_m = base.altitude_m(p_m, voxel_m, s.up);
+    s.height_m = altitude_m(p_m, s.up);
     s.terrain_m = terrain ? terrain(p_m, s.height_m) : s.height_m;
     return s;
+}
+
+double FluidGround::altitude_m(const double p_m[3], double r_up[3]) const {
+    return base.altitude_m(p_m, voxel_m, r_up);
 }
 
 void FluidGround::bounds(double p_top_m, double r_min[3], double r_max[3]) const {
@@ -155,48 +159,80 @@ struct FluidOctree::Build {
         r_air_low -= reach;
     }
 
-    // A brick of p_level at p_pos: dropped if no air can be in it, split while its lowest point needs finer cells. The
-    // centre decides first (its bound is the brick's half diagonal); only an undecided brick samples SAMPLES^3 points.
-    void visit(int p_level, const int32_t p_pos[3]) {
-        if (too_many) {
-            return;
-        }
+    // What becomes of a brick: dropped (no air can be in it), split (its lowest point needs finer cells) or a leaf with
+    // a bound under its air's depth.
+    struct Verdict {
+        enum Kind : uint8_t { DROP,
+            SPLIT,
+            LEAF } kind = DROP;
+        double air_low = 0.0;
+    };
+    using Pos = std::array<int32_t, 3>;
+
+    // The brick of p_level at p_pos's verdict. The centre decides first (its bound is the brick's half diagonal); only an
+    // undecided brick samples SAMPLES^3 points. Reads the ground only: thread-safe.
+    Verdict classify(int p_level, const int32_t p_pos[3]) const {
         const double reach = HALF_DIAGONAL * tree.brick_m(p_level) * ground.slope();
         const FluidGround::Sample c = corner(p_level, p_pos, BRICK / 2, BRICK / 2, BRICK / 2);
         const double a = air(c);
+        Verdict v;
         if (a + reach < 0.0) {
-            return;
+            return v;
         }
-        double air_bound = a - reach;
+        v.air_low = a - reach;
         if (tree.level_for(ov::max(c.terrain_m - reach, 0.0)) < p_level) {
             if (tree.level_for(ov::max(c.terrain_m, 0.0)) < p_level) {
-                split(p_level, p_pos); // the centre itself needs finer cells
-                return;
+                v.kind = Verdict::SPLIT; // the centre itself needs finer cells
+                return v;
             }
             double low, air_high;
-            brick_range(p_level, p_pos, low, air_high, air_bound);
+            brick_range(p_level, p_pos, low, air_high, v.air_low);
             if (air_high < 0.0) {
-                return;
+                return v;
             }
             if (tree.level_for(ov::max(low, 0.0)) < p_level) {
-                split(p_level, p_pos);
-                return;
+                v.kind = Verdict::SPLIT;
+                return v;
             }
         }
-        Leaf leaf;
-        leaf.brick.level = p_level;
-        std::copy(p_pos, p_pos + 3, leaf.brick.pos);
-        leaf.air_low = air_bound;
-        leaves[size_t(p_level)].insert(Vector3i64(p_pos[0], p_pos[1], p_pos[2]), leaf);
-        too_many = ++count > max_bricks;
+        v.kind = Verdict::LEAF;
+        return v;
     }
 
+    // The bricks p_todo of p_level and what they split into, breadth first: each level's bricks classified in parallel,
+    // then their leaves kept and the split ones' children taken to the level under.
+    void refine(int p_level, std::vector<Pos> p_todo) {
+        for (int level = p_level; level >= 0 && !p_todo.empty() && !too_many; level--) {
+            std::vector<Verdict> verdicts(p_todo.size());
+            parallel_for(uint32_t(p_todo.size()), "FluidOctree::refine", [&](uint32_t p_i) { verdicts[p_i] = classify(level, p_todo[p_i].data()); });
+            std::vector<Pos> next;
+            for (size_t i = 0; i < p_todo.size() && !too_many; i++) {
+                const Pos &pos = p_todo[i];
+                if (verdicts[i].kind == Verdict::SPLIT) {
+                    for (int c = 0; c < 8; c++) {
+                        next.push_back({ 2 * pos[0] + (c & 1), 2 * pos[1] + ((c >> 1) & 1), 2 * pos[2] + ((c >> 2) & 1) });
+                    }
+                } else if (verdicts[i].kind == Verdict::LEAF) {
+                    Leaf leaf;
+                    leaf.brick.level = level;
+                    std::copy(pos.begin(), pos.end(), leaf.brick.pos);
+                    leaf.air_low = verdicts[i].air_low;
+                    leaves[size_t(level)].insert(Vector3i64(pos[0], pos[1], pos[2]), leaf);
+                    too_many = ++count > max_bricks;
+                }
+            }
+            p_todo = std::move(next);
+        }
+    }
+
+    // A leaf of p_level at p_pos replaced by its children, refined.
     void split(int p_level, const int32_t p_pos[3]) {
         count -= leaves[size_t(p_level)].erase(Vector3i64(p_pos[0], p_pos[1], p_pos[2])) ? 1 : 0;
+        std::vector<Pos> children;
         for (int c = 0; c < 8; c++) {
-            const int32_t child[3] = { 2 * p_pos[0] + (c & 1), 2 * p_pos[1] + ((c >> 1) & 1), 2 * p_pos[2] + ((c >> 2) & 1) };
-            visit(p_level - 1, child);
+            children.push_back({ 2 * p_pos[0] + (c & 1), 2 * p_pos[1] + ((c >> 1) & 1), 2 * p_pos[2] + ((c >> 2) & 1) });
         }
+        refine(p_level - 1, std::move(children));
     }
 
     std::vector<Leaf> leaf_list() const {
@@ -339,12 +375,13 @@ struct FluidOctree::Build {
             for (int cell = 0; cell < BRICK_CELLS; cell++) {
                 double p[3];
                 tree.cell_centre(int(p_b), cell % BRICK, (cell / BRICK) % BRICK, cell / (BRICK * BRICK), p);
-                const FluidGround::Sample s = ground.sample(p);
+                double up[3];
+                const double height = ground.altitude_m(p, up); // the base's: no terrain read
                 float *o = &tree.frame_list[(size_t(p_b) * BRICK_CELLS + size_t(cell)) * FRAME_FLOATS];
-                o[0] = float(s.up[0]);
-                o[1] = float(s.up[1]);
-                o[2] = float(s.up[2]);
-                o[3] = float(s.height_m);
+                o[0] = float(up[0]);
+                o[1] = float(up[1]);
+                o[2] = float(up[2]);
+                o[3] = float(height);
             }
         });
     }
@@ -438,14 +475,15 @@ bool FluidOctree::build(const FluidGround &p_ground, const Settings &p_settings,
         to[a] = int32_t(t);
     }
     Build b{ p_ground, r_tree, p_max_bricks, std::vector<Build::Leaves>(size_t(levels)), 0, false, {} };
+    std::vector<Build::Pos> roots;
     for (int32_t z = from[2]; z < to[2]; z++) {
         for (int32_t y = from[1]; y < to[1]; y++) {
             for (int32_t x = from[0]; x < to[0]; x++) {
-                const int32_t pos[3] = { x, y, z };
-                b.visit(top, pos);
+                roots.push_back({ x, y, z });
             }
         }
     }
+    b.refine(top, std::move(roots));
     b.balance();
     if (b.too_many) {
         r_tree = FluidOctree();
