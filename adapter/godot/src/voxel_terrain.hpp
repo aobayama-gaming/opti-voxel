@@ -283,9 +283,13 @@ public:
     void set_walk_verify(bool p_enable);
     bool get_walk_verify() const;
 
-    // 0 shaded, 1 normals, 2 lod, 3 page, 4 wireframe, 5 chunk, 6 group, 7 quad index.
+    // A DebugView::Id (src/debug_views.hpp).
     void set_debug_view(int p_view);
     int get_debug_view() const;
+    // DebugView::ALL: [{ id, name, cycled }], what the player's V cycles and F1 lists.
+    Array get_debug_views() const;
+    // The world this node hosts (C++ only: debug nodes reading it, like FluidCellView).
+    const ov::World &core() const { return *world; }
     // The page shader uniforms by name (VoxelSky hands the cloud layer's over), kept across the pool's creation.
     void set_page_params(const Dictionary &p_params);
 

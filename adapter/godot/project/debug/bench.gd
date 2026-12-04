@@ -184,6 +184,8 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	terrain.origin_shifted.connect(_on_origin_shifted)
+	# --view=15 (fluid cells) draws through this node, as in the player; it does nothing in the other views.
+	terrain.add_child(ClassDB.instantiate("FluidCellView"))
 	if args.get("still", "0") == "1":
 		for child in get_children():
 			if child is VoxelSky:

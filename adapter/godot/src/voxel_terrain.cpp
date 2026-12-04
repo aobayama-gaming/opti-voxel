@@ -1,5 +1,7 @@
 #include "voxel_terrain.hpp"
 
+#include "debug_views.hpp"
+
 #include "godot_callable.hpp"
 #include "godot_conv.hpp"
 #include "ov/executor.hpp"
@@ -105,6 +107,7 @@ void VoxelTerrain::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_direct_compact_max_extent"), &VoxelTerrain::get_direct_compact_max_extent);
     ClassDB::bind_method(D_METHOD("set_debug_view", "view"), &VoxelTerrain::set_debug_view);
     ClassDB::bind_method(D_METHOD("get_debug_view"), &VoxelTerrain::get_debug_view);
+    ClassDB::bind_method(D_METHOD("get_debug_views"), &VoxelTerrain::get_debug_views);
     ClassDB::bind_method(D_METHOD("set_page_params", "params"), &VoxelTerrain::set_page_params);
     ClassDB::bind_method(D_METHOD("set_log_level", "level"), &VoxelTerrain::set_log_level);
     ClassDB::bind_method(D_METHOD("get_log_level"), &VoxelTerrain::get_log_level);
@@ -179,7 +182,11 @@ void VoxelTerrain::_bind_methods() {
     ADD_PROPERTY(PropertyInfo(Variant::BOOL, "direct_compaction"), "set_direct_compaction", "get_direct_compaction");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "direct_compact_max_extent", PROPERTY_HINT_RANGE, "1,1000000"), "set_direct_compact_max_extent", "get_direct_compact_max_extent");
     ADD_GROUP("Debug", "");
-    ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_view", PROPERTY_HINT_ENUM, "Shaded:0,Normals:1,LOD:2,Page:3,Wireframe:4,Chunk:5,Group:6,Quad index:7,Faceted:8,Material:9,Biome:12"), "set_debug_view", "get_debug_view");
+    String views;
+    for (const DebugView::Info &info : DebugView::ALL) {
+        views += String(views.is_empty() ? "" : ",") + info.name + ":" + String::num_int64(info.id);
+    }
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_view", PROPERTY_HINT_ENUM, views), "set_debug_view", "get_debug_view");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "log_level", PROPERTY_HINT_RANGE, "0,3"), "set_log_level", "get_log_level");
     ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_gpu_profile"), "set_debug_gpu_profile", "get_debug_gpu_profile");
     ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_gpu_profile_frames"), "set_debug_gpu_profile_frames", "get_debug_gpu_profile_frames");
@@ -834,6 +841,18 @@ void VoxelTerrain::set_debug_view(int p_view) {
 
 int VoxelTerrain::get_debug_view() const {
     return cfg().debug_view;
+}
+
+Array VoxelTerrain::get_debug_views() const {
+    Array views;
+    for (const DebugView::Info &info : DebugView::ALL) {
+        Dictionary view;
+        view["id"] = int(info.id);
+        view["name"] = String(info.name);
+        view["cycled"] = info.cycled;
+        views.push_back(view);
+    }
+    return views;
 }
 
 void VoxelTerrain::set_page_params(const Dictionary &p_params) {

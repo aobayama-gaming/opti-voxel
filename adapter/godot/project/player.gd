@@ -40,6 +40,8 @@ var dig_settings := {}
 var left_held := false
 var left_tube := false      # --left_click=tube: left click drags the tube instead of spraying
 var hud: Label = null
+var view_list: Label = null  # F1: every debug view by number, under the HUD
+var fluid_view: Node = null  # the debug view "Fluid cells" (FluidCellView, a child of the terrain)
 var hud_visible := true     # TAB
 var hud_age := 1.0          # seconds since the HUD's stats were read (get_debug_stats walks every chunk)
 var overlay: CanvasLayer = null  # --overlay=video: the frame-time graph and scene facts, in place of the HUD; none: hidden
@@ -102,6 +104,9 @@ func _ready():
 		else:
 			_make_hud()
 			hud_visible = not "--overlay=none" in Presets.user_args()  # a clean screen; TAB shows the HUD
+	if terrain and ClassDB.class_exists("FluidCellView"):
+		fluid_view = ClassDB.instantiate("FluidCellView")
+		terrain.add_child.call_deferred(fluid_view)
 	pitch = camera.rotation.x
 	_stand()
 	_make_flashlight("--flashlight=1" in Presets.user_args())
@@ -171,14 +176,42 @@ void fragment() {
 func _make_hud() -> void:
 	var hud_layer := CanvasLayer.new()
 	add_child(hud_layer)
-	hud = Label.new()
-	hud.position = Vector2(8, 8)
-	hud.add_theme_font_size_override("font_size", 11)
-	hud.add_theme_color_override("font_color", Color(1, 1, 1))
-	hud.add_theme_color_override("font_shadow_color", Color(0, 0, 0))
-	hud.add_theme_constant_override("shadow_offset_x", 1)
-	hud.add_theme_constant_override("shadow_offset_y", 1)
-	hud_layer.add_child(hud)
+	var column := VBoxContainer.new()
+	column.position = Vector2(8, 8)
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_layer.add_child(column)
+	hud = _hud_label()
+	column.add_child(hud)
+	view_list = _hud_label()
+	view_list.visible = false
+	column.add_child(view_list)
+
+func _hud_label() -> Label:
+	var label := Label.new()
+	label.add_theme_font_size_override("font_size", 11)
+	label.add_theme_color_override("font_color", Color(1, 1, 1))
+	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0))
+	label.add_theme_constant_override("shadow_offset_x", 1)
+	label.add_theme_constant_override("shadow_offset_y", 1)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return label
+
+# The terrain's debug views (src/debug_views.hpp): [{ id, name, cycled }].
+func _view_name(terrain: Node, id: int) -> String:
+	for v in terrain.get_debug_views():
+		if int(v["id"]) == id:
+			return v["name"]
+	return "?"
+
+# F1's list: every view by number, the one shown marked.
+func _update_view_list(terrain: Node) -> void:
+	if view_list == null or not view_list.visible:
+		return
+	var text := "Debug views (V next, B biome, F1 hide)"
+	for v in terrain.get_debug_views():
+		var id := int(v["id"])
+		text += "\n%s %2d  %s%s" % [">" if id == terrain.debug_view else " ", id, v["name"], "" if v["cycled"] else "  (bench only)"]
+	view_list.text = text
 
 # A torch: a spot along the view, slightly below and right of the eye so its shadows read as cast from the hand.
 func _make_flashlight(p_on: bool) -> void:
@@ -324,19 +357,28 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F5:
 		_save_edits()
 
-	# V cycles the debug views (VoxelTerrain.debug_view): shaded, normals, LOD, page, wireframe, chunk, group, quad, faceted,
-	# material, biome, coverage, LOD fade (12-14; 10 / 11 are the bench's bark probe). B toggles the biome view.
+	# V cycles the debug views (VoxelTerrain.get_debug_views, the cycled ones: 10 / 11 are the bench's bark probe), B
+	# toggles the biome view, F1 lists them all by number. The HUD's first line names the one shown.
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_V:
 		var terrain := _terrain()
 		if terrain:
-			var views := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14]
+			var views := []
+			for v in terrain.get_debug_views():
+				if v["cycled"]:
+					views.append(int(v["id"]))
 			terrain.debug_view = views[(views.find(terrain.debug_view) + 1) % views.size()]
-			print("debug view ", terrain.debug_view)
+			print("debug view ", terrain.debug_view, " ", _view_name(terrain, terrain.debug_view))
+			hud_age = 1.0
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F1:
+		if view_list:
+			view_list.visible = not view_list.visible
+			hud_age = 1.0
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_B:
 		var terrain := _terrain()
 		if terrain:
 			terrain.debug_view = 0 if terrain.debug_view == 12 else 12
-			print("debug view ", terrain.debug_view)
+			print("debug view ", terrain.debug_view, " ", _view_name(terrain, terrain.debug_view))
+			hud_age = 1.0
 
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
@@ -370,6 +412,7 @@ func _update_hud(delta: float) -> void:
 		hud.text = "The world didn't start: " + error
 		hud.add_theme_color_override("font_color", Color(1.0, 0.5, 0.45))
 		return
+	_update_view_list(terrain)
 	var s: Dictionary = terrain.get_debug_stats()
 	var edits: Dictionary = s.get("edits", {})
 	var ms: Dictionary = s.get("mesher", {})
@@ -377,7 +420,9 @@ func _update_hud(delta: float) -> void:
 	if edits.get("apply") is Dictionary:
 		apply_ms = float((edits["apply"] as Dictionary).get("avg", 0.0))
 	var chunks: Dictionary = s.get("chunks", {})
-	hud.text = "fps %d  frame %.1f ms  lod_error %.1f  %s
+	hud.text = "view %d  %s  (F1: all views)\n" % [terrain.debug_view, _view_name(terrain, terrain.debug_view)]
+	hud.text += _fluid_line()
+	hud.text += "fps %d  frame %.1f ms  lod_error %.1f  %s
 chunks %d loaded, %d pending  triangles %.1f M  mesher queue %d
 edits %d (%d by the tools)
 re-mesh queue %d  dispatched %d  stale %d
@@ -398,6 +443,21 @@ last edit %d chunks, apply %.2f ms" % [
 		var wind: Vector3 = weather["wind"]
 		hud.text += "\nwind %.1f m/s, cover %d%%, %s" % [wind.length(), int(100.0 * float(weather["cover"])),
 			"rain %.2f" % float(weather["rain"]) if float(weather["rain"]) > 0.0 else "dry"]
+
+# The fluid cells view's state, a line while it is on.
+func _fluid_line() -> String:
+	if fluid_view == null:
+		return ""
+	var f: Dictionary = fluid_view.get_stats()
+	if not f["on"]:
+		return ""
+	if f["building"]:
+		return "fluid cells: building...\n"
+	if String(f.get("error", "")) != "":
+		return "fluid cells: none (%s)\n" % f["error"]
+	return "fluid cells: %d bricks, %.2f M cells, %d levels from %.0f m (green, yellow, blue...), built in %.1f s\n" % [
+		int(f.get("bricks", 0)), float(f.get("cells", 0)) / 1e6, int(f.get("levels", 0)), float(f.get("cell_m", 0.0)),
+		float(f.get("build_ms", 0.0)) / 1000.0]
 
 func _process(delta: float) -> void:
 	_update_dig(delta)
