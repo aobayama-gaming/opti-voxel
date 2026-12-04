@@ -14,6 +14,7 @@
 #include "cascade_spike.hpp"
 #include "climate_report_node.hpp"
 #include "fluid_cell_view.hpp"
+#include "fluid_spike.hpp"
 #include "frame_spike.hpp"
 #include "quad_pool_spike.hpp"
 #include "voxel_sky.hpp"
@@ -85,6 +86,7 @@ void initialize_gdextension_types(ModuleInitializationLevel p_level) {
     GDREGISTER_CLASS(CascadeSpike);
     GDREGISTER_CLASS(ClimateReportNode);
     GDREGISTER_CLASS(FluidCellView);
+    GDREGISTER_CLASS(FluidSpike);
 #ifdef OPTI_VOXEL_TESTS
     GDREGISTER_CLASS(UnitTests);
 #endif

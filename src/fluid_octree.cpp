@@ -2,6 +2,7 @@
 
 #include "parallel_for.hpp"
 
+#include "ov/format.hpp"
 #include "ov/math.hpp"
 #include "ov/on_error.hpp"
 
@@ -560,9 +561,22 @@ void FluidOctree::dir_offset(int p_dir, int r_d[3]) {
     r_d[2] = n / 9 - 1;
 }
 
+namespace {
+constexpr int DIR_CENTRE = 13; // (0, 0, 0) in the 3^3 offsets: not a direction
+} // namespace
+
 int FluidOctree::dir_of(int p_dx, int p_dy, int p_dz) {
     const int n = (p_dx + 1) + 3 * (p_dy + 1) + 9 * (p_dz + 1);
-    return n == 13 ? -1 : (n < 13 ? n : n - 1);
+    return n == DIR_CENTRE ? -1 : (n < DIR_CENTRE ? n : n - 1);
+}
+
+ov::str FluidOctree::dir_of_glsl() {
+    return ov::format(R"glsl(int dir_of(ivec3 d) {
+    int n = (d.x + 1) + 3 * (d.y + 1) + 9 * (d.z + 1);
+    return n == %d ? -1 : (n < %d ? n : n - 1);
+}
+)glsl",
+            DIR_CENTRE, DIR_CENTRE);
 }
 
 int FluidOctree::dir_children(int p_dir) {

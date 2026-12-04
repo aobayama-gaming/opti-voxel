@@ -100,11 +100,20 @@ not planned. The user commits to tiny planets (2026-12-04): many of them, one si
   function for a face and a cell (`open_share`), the corners' range when it decides, else trilinear (bilinear on a
   face) at 4 sub-samples a side, each counted by a smooth step over its width (an axis plane exact). A brick whose air
   bound clears half a sub-sample is wholly open without a corner read. The open volume of the 2 km sphere's 3 km shell and of a torus's: within 1% of the exact ones (tested).
-- **Aprons:** each brick is stored with a 1-cell apron (10^3 slots for 8^3 cells), filled by a pass from its
-  neighbours before each stencil: a same-level neighbour copied, a finer one restricted (the mean of its 4 or 8
-  children), a coarser one prolonged (limited linear from the coarse cell's slopes). Every stencil kernel then reads
-  only its own brick: one code for every cell, the transitions confined to the apron pass. Memory: ~2x the cells,
-  ~3.4M x 2 x 8 floats ~220 MB at 25 m (to measure; 16-bit scalars where they hold).
+- **Aprons** (`FluidApron`, the CPU form; `FluidPool`, the GPU pass, its GLSL beside it): each brick is stored with a
+  1-cell apron (10^3 slots for 8^3 cells; the pool is per brick, per field, its 1000 slots), filled from its neighbours
+  before each stencil, in two phases. Phase 1: a same-level neighbour's cell copied, a finer one's 8 children averaged
+  (restriction), no brick there (the ground, past the lid) the brick's own nearest cell (zero gradient; the walls
+  proper are the cut cells' fluxes). Phase 2: a coarser neighbour's cell extended along its slopes, minmod-limited,
+  read across the coarse brick's own apron as phase 1 left it (so across the transition the coarse cell sees the fine
+  side's mean), then clamped to the cells it read. A linear field comes out exact and no slot holds a new extremum
+  (tested); a prolonged slot whose offset points to a wall (no brick on that side) takes the other side's slope, first
+  order there (`FluidApron::extrapolation`: AT_WALL, never INSIDE the air, tested). Every stencil kernel then reads
+  only its own brick: one code for every cell, the transitions confined to the apron pass. Memory: 1000/512 of the
+  cells, ~2x; ~3.4M x 2 x 8 floats ~220 MB at 25 m (to measure; 16-bit scalars where they hold).
+  On the GPU: one workgroup of 128 threads per brick, a dispatch per phase. Measured (`tools/fluid_test.sh`,
+  tiny.world.json at 50 m, 3444 bricks, 4 fields): bit-identical to the CPU's fill, 0.59 ms a pass, submission
+  included (RTX 3070 Laptop); the slots: 1.39M copied, 39k restricted, 166k prolonged (4.3k at a wall), 86k own.
 - **Face velocities** (MAC), the projection's: on every open face, the face's normal speed. At a coarse-fine face the
   face is split into its 4 fine sub-faces, owned by the fine side.
 
@@ -182,6 +191,12 @@ sizes follow the measure. A sped-up weather (`time_scale` > 1) multiplies the st
 much, the lever is smaller bricks near the ground (4^3), measured against the kernels' efficiency.
 
 ## Checks
+`tools/fluid_test.sh` (`FluidCheck` on a local device: Godot's `FluidSpike`, Dawn's `ov_dawn --fluid-check`): a
+world's octree, its pool holding three linear fields and a hashed one, the apron pass on the GPU against the CPU's
+fill slot for slot (ok: none past 1e-6 of the fields' magnitude), the linear fields' slots against the field (1e-5 of
+it), every kind of slot present, none extrapolated inside the air. The pool is one storage binding, at most 128 MiB
+(WebGPU's guarantee; `FluidPool::create` refuses past it): ~8.4k bricks of 4 fields, 4.2k of 8. The 25 m weather
+binds per field (a later PR).
 Pure parts (CPU, doctest, CI): the octree's build (bands, 2:1 balance, no brick inside the ground, the refusals), the
 brick table and neighbours, the apron's restriction and prolongation weights (a linear field exact), gravity and height
 per base, the cut cells' fractions (a plane and a sphere against their exact volumes), the reference state.
@@ -196,9 +211,10 @@ The weather's own (BOMEX, the typhoon, the hour on the tiny planet and the torus
 Each PR builds, passes its tests, and is small enough to review (~1,000 hand-written lines).
 1. **The octree** (core, CPU, no GPU; in): `FluidOctree` built from a `FluidGround` and the bands, the brick table and
    its neighbours, gravity and height, cut cells; doctest.
-2. **The GPU pool and the apron pass**, `ov_dawn --fluid-check` with the restriction/prolongation and blob tests; the
-   planet file's `fluid` block (`cell_m`, `bands_m`, `top_m`).
-3. **Advection** (one flux kernel), the blob through transitions.
+2. **The GPU pool and the apron pass** (in): `FluidPool`, `FluidApron` (its CPU oracle), `FluidCheck`
+   (`tools/fluid_test.sh`, `ov_dawn --fluid-check`).
+3. **Advection** (one flux kernel), the blob through transitions; the planet file's `fluid` block (`cell_m`,
+   `bands_m`, `top_m`) and the state's debug view once a field moves.
 4. **The projection** (multigrid, cut cells, sponge): uniform flow across a transition, the box at rest, the hill.
 5. **Forces and the dry boundary layer:** buoyancy, Coriolis, the warm bubble across a transition, the dry CBL.
 Then the weather on top (`docs/weather.md` "The rewrite"). Smoke, fire and steam are later users; water needs a free

@@ -108,6 +108,7 @@ public:
     static int cell_index(int p_i, int p_j, int p_k) { return p_i + BRICK * (p_j + BRICK * p_k); }
     // A brick's lowest corner, a cell's centre (m).
     void brick_lo_m(int p_brick, double r_m[3]) const;
+    // p_i, p_j, p_k: -1 to BRICK (an apron slot's centre: the lattice extended).
     void cell_centre(int p_brick, int p_i, int p_j, int p_k, double r_m[3]) const;
     // The brick holding p_m (-1 if none) and, unless null, its cell there.
     int find(const double p_m[3], int *r_cell = nullptr) const;
@@ -115,6 +116,8 @@ public:
     // Direction p_dir's offset, each component -1, 0 or 1 (never all 0); the direction of an offset (-1 for 0, 0, 0).
     static void dir_offset(int p_dir, int r_d[3]);
     static int dir_of(int p_dx, int p_dy, int p_dz);
+    // dir_of in GLSL (`int dir_of(ivec3 d)`), for the passes that read the links.
+    static ov::str dir_of_glsl();
     // How many children of a neighbour region touch a brick through p_dir: a face 4, an edge 2, a corner 1.
     static int dir_children(int p_dir);
     // The region p_dir of p_pos, at the same level.
