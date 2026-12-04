@@ -1,0 +1,154 @@
+# Fluid
+
+Plan, approved in principle with the user (2026-12-04); this doc is the design to approve before any code. The engine's
+grid fluid: one isotropic 3D solver on the GPU in a brick octree around a small world, its cells cubes whose size grows
+with the height above the ground. The weather is its first user (`docs/weather.md`); smoke, fire and steam can come
+after on the same core. It never feeds the SDF: the terrain stays a function of the absolute position.
+
+## Why a cubic octree
+The column model (`feature/weather-levels`, never merged: a cube sphere times stretched levels) is a real 3D fluid,
+but not an isotropic one: the vertical wind lives on other faces than the side wind and goes through other code, the
+convection, the rain, the cloud's radiation and the ground's heating are per column, and the grid is a sphere's (the
+cube's corners and seams were where it blew up, 2026-11-26). On a tiny planet none of that buys anything:
+
+- **The air is as tall as the planet is wide.** A 2 km planet under 1-3 km of air: the weather is as tall as it is
+  wide, so cubes fit it. A shell grid's thin-atmosphere assumption is wrong there (its cells twice as wide at the top).
+- **The game happens in 3D near the ground:** fog filling a valley, wind round a hill or a house, a cap cloud on a
+  peak, a chimney's smoke. Relief, caves and anything built are walls read from the SDF; a surface grid has none.
+- **Any shape:** gravity and height come from the base (sphere, torus, flat), the cells don't know which.
+- **A GPU's favourite shape:** uniform blocks of cells, stencil passes, multigrid.
+
+**Scope, and its limit:** cubic cells fit while the air is about as tall as the world is wide. The cloud layer (1-2 km)
+needs cells of ~100 m at most; at ~10M cells that covers a planet up to ~15-20 km in radius. An Earth (40,000 km
+round, 10 km of air) needs flat cells (10 km wide, 100 m thick), which only a surface grid has: a different model,
+not planned. The user commits to tiny planets (2026-12-04): many of them, one simulation each.
+
+## The octree
+- **Bricks:** the unit is a brick of 8^3 cubic cells. Level `L` cells are `CELL_M 2^L` wide (`CELL_M` from the planet
+  file, 25 m by default); a brick of level `L` covers `8 CELL_M 2^L`. The octree only says which bricks exist and at
+  which level: the GPU works brick by brick, never cell by cell through a tree.
+- **Refinement by height above the ground** (fixed for the planet's life, the same for every player): the height is
+  the terrain SDF's distance, not the base's, so fine cells hug the mountains too (where their clouds form). Bands in
+  the planet file, `levels: [{ "up_to_m": 400 }, { "up_to_m": 1200 }, { "up_to_m": 3000 }]` by default: 25 m cells to
+  400 m, 50 m to 1200 m, 100 m to the top. A brick takes the finest level any of its points needs.
+- **2:1 balance:** a brick's neighbours (faces, edges, corners) are at most one level apart. Height bands give it
+  naturally if each band is at least two coarse bricks thick (checked at build, refused otherwise: the planet file
+  names the band).
+- **Which bricks exist:** none wholly inside the terrain (every cell's SDF < -half a cell diagonal), none over the top.
+  Built once at start on the CPU (the SDF sampled at the bricks' corners and centres through the engine's own
+  `SDFCascade` sampling), uploaded once. A runtime edit (digging) rebuilds the bricks it touches: later, its own PR.
+- **Size** on a 2 km planet, 3 km of air (estimate): 25 m to 400 m ~1.6M cells, 50 m to 1200 m ~0.6M, 100 m above
+  ~0.4M: **~2.6M cells, ~3.4M with the bricks' waste**, against ~31M for 25 m everywhere. Starting at 50 m near the
+  ground: ~0.3M. The first PRs run at 50 m; the band sizes are data.
+- **Indexing:** a brick table (level, integer brick coordinates, 26 neighbour slots, -1 for none or a coarser one
+  marked as such) plus, for the render and the queries, a coarse 3D indirection grid over the planet's box (one entry
+  per coarsest brick, pointing into a small per-entry tree when finer bricks are under it). Coordinates are integer
+  cells from the planet's centre, int32 is enough (a 20 km planet is under 2^11 coarse bricks a side); positions on the
+  GPU are relative to the planet's centre in metres, never absolute (`docs/integer-frame.md`: the planet's centre is
+  its own frame, its world position stays int64 on the CPU).
+
+## The state
+- **Per cell, all in one brick pool** (buffers of bricks, a brick's cells contiguous): the wind (3 components, the
+  cell's centre), the scalars (potential temperature, vapour, cloud water, rain; a user adds its own), and the cut
+  cell's geometry (open volume fraction, its 3 lower faces' open fractions, made at build from the SDF).
+- **Aprons:** each brick is stored with a 1-cell apron (10^3 slots for 8^3 cells), filled by a pass from its
+  neighbours before each stencil: a same-level neighbour copied, a finer one restricted (the mean of its 4 or 8
+  children), a coarser one prolonged (limited linear from the coarse cell's slopes). Every stencil kernel then reads
+  only its own brick: one code for every cell, the transitions confined to the apron pass. Memory: ~2x the cells,
+  ~3.4M x 2 x 8 floats ~220 MB at 25 m (to measure; 16-bit scalars where they hold).
+- **Face velocities** (MAC), the projection's: on every open face, the face's normal speed. At a coarse-fine face the
+  face is split into its 4 fine sub-faces, owned by the fine side.
+
+## The transitions (fine meets coarse)
+The user's question (2026-12-04): is the change of cell size safe? Yes if four things hold, each with its test:
+1. **Conservation by construction:** every flux is computed on the fine sub-faces; the coarse cell's flux through
+   that face is their sum (Berger & Colella 1989's refluxing, here simply the face's ownership). Mass, heat and water
+   crossing a transition are exact to float rounding. Test: a blob advected up through two transitions and back, its
+   total within 1e-5, its range within its start's.
+2. **No false wind at the seam:** a uniform wind blowing across a transition stays uniform (the projection makes no
+   pressure at the seam). The Poisson operator at a coarse-fine face uses the fine cell and the coarse value
+   prolonged to the fine cell's level (Losasso, Gibou & Fedkiw 2004, "Simulating water and smoke with an octree data
+   structure": symmetric, so the matrix stays SPD and the solver stable; first order at the seam only). Test: uniform
+   flow, divergence after projection under 1e-6 of the flow's, the wind's change under 1e-4.
+3. **A thermal crosses intact:** a warm bubble (Robert 1993 / Bryan & Fritsch 2002) rising from 25 m cells into 50 m
+   ones keeps its rise speed and buoyancy within the coarse grid's resolution; what it loses is the detail under 50 m,
+   which is the point. Test: the bubble's top height and peak w against the same bubble on a uniform 25 m grid.
+4. **Small eddies fade, they don't reflect:** an eddy smaller than a coarse cell is averaged out when it rises, not
+   bounced back as noise. The limited flux scheme damps it; checked on the dry convective boundary layer with its top
+   straddling a transition (the w rms profile continuous through it).
+
+What it won't do: a coarse region can't hold features smaller than its cells, by design (aloft, the weather's features
+are larger). Horizontal wind mostly stays inside its band; the transitions are crossed by rising and falling air, rain,
+and air going over a mountain, which tests 3 and the mountain wave (below) cover.
+
+## The solver
+One step (`dt` under the finest cells' advective CFL, 0.5; one dt for every level to start, per-level subcycling only
+if the cost asks):
+1. **Advect** every field, the wind's three components included, with **one** conservative flux-form scheme (limited
+   linear reconstruction, SSP-RK2: the column model's, which passed the dry boundary layer at 0.625 w* and kept BOMEX's
+   water where MacCormack made 0.25 g/kg per 5 min), through the MAC face speeds. One kernel for every field.
+2. **Forces:** buoyancy along the local gravity, Coriolis `-2 Omega x u` with the planet's spin vector (the full 3D
+   rotation, not only its vertical part), the users' sources (the weather's physics).
+3. **Project:** face speeds from the cells' wind (averaged), the Poisson equation for the pressure over the open
+   volumes and apertures (cut cells: Ng, Min & Gibou 2009; Batty, Bertails & Bridson 2007), the face speeds made
+   divergence-free, the cells' wind corrected by the averaged pressure gradient (the approximate projection of
+   Almgren, Bell & Colella's AMR codes and Gerris, Popinet 2003). **Multigrid** whose levels are the octree's own plus
+   coarser ones, a red-black Gauss-Seidel smoother inside each brick, V-cycles warm-started from the last step until
+   the residual drops 1e-4; replaces the column model's 20 plain sweeps.
+- **The checkerboard risk:** a cell-centred wind can hold an odd-even pattern the face projection doesn't see (the
+  column model's collocated w held 70-90% of its rms that way, 2026-11-25). Measured each test by the weather
+  debugger's checkerboard line; if it shows, the wind moves to the faces (full MAC staggering) in every direction.
+- **Walls:** a closed face's flux is zero; the ground's exchange (drag, heat, vapour) goes through a cut cell's wetted
+  area. **The top:** a lid over a sponge (Rayleigh damping over the last ~10% of the height, as the cloud-resolving
+  models do), so gravity waves leave instead of reflecting.
+
+## Gravity and height
+From the base shape (`BaseSurface`): `g(p) = -g n(p)`, `n` the unit gradient of the base's distance (a sphere: radial;
+a torus: away from the tube's centre circle; flat: up), the height `z(p)` the base's distance. Every user reads them:
+the reference state (density, Exner, the start's sounding) is a function of `z`, buoyancy points along `n`, rain falls
+along `-n`. The refinement's height is the terrain's distance (above), the physics' the base's. Computed once per cell
+at build, stored (a cell's `n` as 3 floats, `z` as one).
+
+## The GPU side
+- **Device:** the main `ov::gpu::Device` (the render thread), because the clouds read the state directly; a tick's
+  passes are spread over the frames of the tick's period with a per-frame budget (as the meshers' pacing), the
+  published state double-buffered and blended in time by the render. A tick's `OV_TRACE` span, its hand-off a
+  `Trace::flow`.
+- **Both adapters:** everything goes through `ov::gpu::Device`, so Godot and Dawn get it alike (Dawn's 3D textures:
+  check at the render PR).
+- **Kernels:** a dispatch per pass over the brick list (one workgroup per brick, 8x8x8 or 8x8x4), the brick's 10^3
+  apron in shared memory. Constants (8, the apron, the field offsets) are C++ substituted into the GLSL
+  (`GPUFrame::glsl_functions()` shows how), never retyped.
+- **Readbacks:** the users' small summaries only (the weather: per surface cell wind, rain, temperature, every tick;
+  async, counted, deleted on the last), never the whole state.
+- **Float:** not bit-exact across GPUs. The fluid is a look and a gameplay state, never a terrain input, so the
+  float-mirror rule doesn't apply; one engine runs it for everyone (a multiplayer world would take one host's).
+
+## Cost model (estimate; the PRs measure it)
+Traffic per cell and step: advection ~0.5 KB (8 fields, 2 stages, 7-point reads), projection ~1-2 KB (a few V-cycles),
+physics ~0.2 KB: ~2.5 KB. At 25 m (~3.4M slots) ~8.5 GB a step, ~34 ms at ~250 GB/s; at 50 m (~0.4M) ~1 GB, ~4 ms.
+At the 2 Hz tick, one step a tick (25 m cells, 10 m/s: the CFL allows 1.25 s, a tick is 0.5 s), that is ~1.1 ms a frame
+at 60 fps at 25 m, ~0.15 ms at 50 m. The first PRs measure at 50 m and the band sizes follow the measure. A sped-up
+weather (`time_scale` > 1) multiplies the steps.
+
+## Checks
+Pure parts (CPU, doctest, CI): the octree's build (bands, 2:1 balance, no brick inside the ground, the refusals), the
+brick table and neighbours, the apron's restriction and prolongation weights (a linear field exact), gravity and height
+per base, the cut cells' fractions (a plane and a sphere against their exact volumes), the reference state.
+GPU (`ov_dawn --fluid-check`, headless like `--check`: no window; the same cases on the Godot device through a report
+node): the four transition tests above; the Poisson solve's residual and its convergence per V-cycle; a closed box at
+rest stays at rest (walls and cut cells make no wind); the **dry convective boundary layer** (Moeng & Sullivan 1994:
+w rms peak ~0.63 w* near 0.35 h, the column model's 0.625); **flow over a hill** (Schär et al. 2002's mountain wave
+benchmark: the wave's pattern and its decay into the sponge) for the walls and the cut cells.
+The weather's own (BOMEX, the typhoon, the hour on the tiny planet and the torus) are in `docs/weather.md`.
+
+## PR order
+Each PR builds, passes its tests, and is small enough to review (~1,000 hand-written lines).
+1. **The octree** (core, CPU, no GPU): `FluidOctree` built from a base and an SDF sampler and the bands, the brick
+   table, gravity and height, cut cells; doctest. The planet file's `fluid` block (`cell_m`, `levels`, `top_m`).
+2. **The GPU pool and the apron pass**, `ov_dawn --fluid-check` with the restriction/prolongation and blob tests.
+3. **Advection** (one flux kernel), the blob through transitions.
+4. **The projection** (multigrid, cut cells, sponge): uniform flow across a transition, the box at rest, the hill.
+5. **Forces and the dry boundary layer:** buoyancy, Coriolis, the warm bubble across a transition, the dry CBL.
+Then the weather on top (`docs/weather.md` "The rewrite"). Smoke, fire and steam are later users; water needs a free
+surface (FLIP or a level set) on top of the same grid and solver, not designed here.
