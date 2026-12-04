@@ -10,10 +10,12 @@
 // against the field itself at the slot's centre. Godot: FluidSpike (tools/fluid_test.sh); Dawn: ov_dawn --fluid-check.
 namespace FluidCheck {
 
-// Linear fields' slots within this of the field at their centre (values of a few units: float32's steps, ~1e-6).
-constexpr double LINEAR_TOLERANCE = 1e-4;
-// The GPU's slots within this of the CPU's (the same sums; a fused multiply-add differs in the last bits).
-constexpr double GPU_TOLERANCE = 1e-4;
+// Tolerances relative to the fields' largest magnitude (at least 1; float32's step is 6e-8 of it):
+// a linear field's slots against the field at their centre (float32 storage of the cells: a few steps; this is ~170)...
+constexpr double LINEAR_TOLERANCE = 1e-5;
+// ...the GPU's slots against the CPU's (the same operations; the fluid isn't bound to bit-exactness, docs/fluid.md
+// "Float": a fused multiply-add may differ in the last bits).
+constexpr double GPU_TOLERANCE = 1e-6;
 
 // p_device: a local device (synced). p_options: { "world": a world file's path }. The report: "ok", counts, maxima.
 ov::Value run(ov::gpu::Device &p_device, const ov::Value &p_options);

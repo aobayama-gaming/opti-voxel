@@ -32,17 +32,6 @@ float hashed(uint32_t p_brick, uint32_t p_cell) {
     return float(h >> 8) * (2.0f / 16777216.0f) - 1.0f;
 }
 
-// The centre of brick p_brick's slot (p_i, p_j, p_k), apron or cell (m).
-void slot_centre(const FluidOctree &p_tree, int p_brick, int p_i, int p_j, int p_k, double r_m[3]) {
-    double lo[3];
-    p_tree.brick_lo_m(p_brick, lo);
-    const double cell = p_tree.cell_m(p_tree.bricks()[size_t(p_brick)].level);
-    const int c[3] = { p_i, p_j, p_k };
-    for (int a = 0; a < 3; a++) {
-        r_m[a] = lo[a] + (c[a] + 0.5) * cell;
-    }
-}
-
 } // namespace
 
 ov::Value FluidCheck::run(ov::gpu::Device &p_device, const ov::Value &p_options) {
@@ -69,14 +58,16 @@ ov::Value FluidCheck::run(ov::gpu::Device &p_device, const ov::Value &p_options)
 
     // The cells: three linear fields at their centres and a hashed one; the aprons zero.
     std::vector<float> data(size_t(bricks) * FIELDS * SLOTS, 0.0f);
+    double scale = 1.0; // the fields' largest magnitude, the tolerances' unit
     for (int b = 0; b < bricks; b++) {
         for (int k = 0; k < BRICK; k++) {
             for (int j = 0; j < BRICK; j++) {
                 for (int i = 0; i < BRICK; i++) {
                     double p[3];
-                    slot_centre(tree, b, i, j, k, p);
+                    tree.cell_centre(b, i, j, k, p);
                     for (int f = 0; f < LINEAR; f++) {
                         data[index(b, f, FIELDS, slot(i, j, k))] = float(linear(f, p));
+                        scale = std::fmax(scale, std::fabs(linear(f, p)));
                     }
                     data[index(b, LINEAR, FIELDS, slot(i, j, k))] = hashed(uint32_t(b), uint32_t(FluidOctree::cell_index(i, j, k)));
                 }
@@ -90,37 +81,29 @@ ov::Value FluidCheck::run(ov::gpu::Device &p_device, const ov::Value &p_options)
     int64_t sources[4] = {};
     int64_t at_wall = 0, inside = 0;
     double linear_err = 0.0;
-    for (int b = 0; b < bricks; b++) {
-        for (int k = -1; k <= BRICK; k++) {
-            for (int j = -1; j <= BRICK; j++) {
-                for (int i = -1; i <= BRICK; i++) {
-                    if (!is_apron(i, j, k)) {
-                        continue;
-                    }
-                    const Source source = plan(tree, b, i, j, k).source;
-                    sources[source]++;
-                    const Extrapolation e = extrapolation(tree, b, i, j, k);
-                    at_wall += e == AT_WALL;
-                    inside += e == INSIDE;
-                    if (source == OWN || e != EXACT) {
-                        continue; // a stand-in, or first order (FluidApron::extrapolation)
-                    }
-                    double p[3];
-                    slot_centre(tree, b, i, j, k, p);
-                    for (int f = 0; f < LINEAR; f++) {
-                        const double v = double(cpu[index(b, f, FIELDS, slot(i, j, k))]);
-                        linear_err = std::fmax(linear_err, std::fabs(v - linear(f, p)));
-                    }
-                }
-            }
+    for_each_apron_slot(bricks, [&](int p_b, int p_i, int p_j, int p_k) {
+        const Source source = plan(tree, p_b, p_i, p_j, p_k).source;
+        sources[source]++;
+        const Extrapolation e = extrapolation(tree, p_b, p_i, p_j, p_k);
+        at_wall += e == AT_WALL;
+        inside += e == INSIDE;
+        if (source == OWN || e != EXACT) {
+            return; // a stand-in, or first order (FluidApron::extrapolation)
         }
-    }
+        double p[3];
+        tree.cell_centre(p_b, p_i, p_j, p_k, p);
+        for (int f = 0; f < LINEAR; f++) {
+            const double v = double(cpu[index(p_b, f, FIELDS, slot(p_i, p_j, p_k))]);
+            linear_err = std::fmax(linear_err, std::fabs(v - linear(f, p)));
+        }
+    });
     report["slots_copied"] = sources[COPY];
     report["slots_restricted"] = sources[RESTRICT];
     report["slots_prolonged"] = sources[PROLONG];
     report["slots_own"] = sources[OWN];
     report["slots_extrapolated_at_wall"] = at_wall;
     report["slots_extrapolated_inside"] = inside;
+    report["field_scale"] = scale;
     report["cpu_linear_max_error"] = linear_err;
 
     // The GPU's.
@@ -144,7 +127,7 @@ ov::Value FluidCheck::run(ov::gpu::Device &p_device, const ov::Value &p_options)
         for (size_t n = 0; n < gpu.size(); n++) {
             const double diff = std::fabs(double(gpu[n]) - double(cpu[n]));
             gpu_diff = std::fmax(gpu_diff, std::isnan(diff) ? INFINITY : diff);
-            gpu_mismatch += !(diff <= GPU_TOLERANCE);
+            gpu_mismatch += !(diff <= GPU_TOLERANCE * scale);
         }
     }
     report["gpu_cpu_max_diff"] = gpu_diff;
@@ -167,6 +150,6 @@ ov::Value FluidCheck::run(ov::gpu::Device &p_device, const ov::Value &p_options)
     if (!covered) {
         report["error"] = "the octree has no transition: restriction or prolongation went unchecked";
     }
-    report["ok"] = covered && linear_err <= LINEAR_TOLERANCE && inside == 0 && gpu_mismatch == 0;
+    report["ok"] = covered && linear_err <= LINEAR_TOLERANCE * scale && inside == 0 && gpu_mismatch == 0;
     return report;
 }

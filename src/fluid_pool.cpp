@@ -1,5 +1,7 @@
 #include "fluid_pool.hpp"
 
+#include "trace.hpp"
+
 #include "ov/format.hpp"
 #include "ov/on_error.hpp"
 
@@ -9,7 +11,8 @@
 namespace {
 
 // FluidApron's plan, readable and apron_value on the GPU, step for step (FluidApron's comments say why each step);
-// push.phase 0 fills the slots of phase 1 (own, copy, restrict), 1 the prolonged ones.
+// push.phase 0 fills the slots of phase 1 (own, copy, restrict), 1 the prolonged ones. Not `precise`: the fluid isn't
+// bound to bit-exactness (docs/fluid.md "Float"; FluidCheck allows the last bits).
 constexpr const char APRON_GLSL[] = R"glsl(#version 450
 layout(local_size_x = %u, local_size_y = 1, local_size_z = 1) in;
 layout(set = 0, binding = 0, std430) restrict readonly buffer Bricks { ivec4 bricks[]; }; // level, pos
@@ -31,6 +34,7 @@ const int COPY = %d;
 const int RESTRICT = %d;
 const int PROLONG = %d;
 
+%s
 uint slot_of(ivec3 c) {
     return uint(c.x + 1 + APRON * (c.y + 1 + APRON * (c.z + 1)));
 }
@@ -54,8 +58,7 @@ bool is_apron(ivec3 c) {
 int plan(int b, ivec3 c, out int src, out ivec3 cell, out vec3 off) {
     ivec3 pos = bricks[b].yzw;
     ivec3 d = ivec3(c.x < 0 ? -1 : (c.x >= BRICK ? 1 : 0), c.y < 0 ? -1 : (c.y >= BRICK ? 1 : 0), c.z < 0 ? -1 : (c.z >= BRICK ? 1 : 0));
-    int n = (d.x + 1) + 3 * (d.y + 1) + 9 * (d.z + 1);
-    ivec2 link = links[b * DIRS + (n < 13 ? n : n - 1)];
+    ivec2 link = links[b * DIRS + dir_of(d)];
     ivec3 g = pos * BRICK + c;
     off = vec3(0.0);
     if (link.x == KIND_SAME) {
@@ -181,18 +184,21 @@ ov::str FluidPool::apron_glsl() {
     static_assert((FluidApron::BRICK & (FluidApron::BRICK - 1)) == 0, "the GLSL shifts by the brick's log2");
     return ov::format(APRON_GLSL, GROUP, FluidApron::BRICK, log2_exact(FluidApron::BRICK), FluidApron::APRON, uint32_t(FluidApron::SLOTS),
             FluidOctree::DIRS, int(FluidOctree::SAME), int(FluidOctree::COARSER), int(FluidOctree::FINER), int(FluidApron::OWN),
-            int(FluidApron::COPY), int(FluidApron::RESTRICT), int(FluidApron::PROLONG));
+            int(FluidApron::COPY), int(FluidApron::RESTRICT), int(FluidApron::PROLONG), FluidOctree::dir_of_glsl());
 }
 
 bool FluidPool::create(ov::gpu::Device &p_device, const FluidOctree &p_tree, int p_fields, ov::str &r_error) {
     using namespace ov::gpu;
+    OV_TRACE("fluid", "pool_create");
     release();
     const std::vector<FluidOctree::Brick> &tree_bricks = p_tree.bricks();
     std::vector<int32_t> table;
     table.reserve(tree_bricks.size() * 4);
     for (const FluidOctree::Brick &b : tree_bricks) {
         for (int a = 0; a < 3; a++) {
-            if (std::llabs(int64_t(b.pos[a]) + 1) * FluidApron::BRICK * 2 >= COORD_LIMIT) {
+            // The pass's furthest coordinate: twice an apron slot's, one cell past either side of the brick.
+            const int64_t reach = std::max(std::llabs(int64_t(b.pos[a])), std::llabs(int64_t(b.pos[a]) + 1)) * FluidApron::BRICK * 2 + 2;
+            if (reach >= COORD_LIMIT) {
                 r_error = ov::format("a fluid brick at %d along axis %d: past the GPU's int32 cell coordinates", int(b.pos[a]), a);
                 return false;
             }
@@ -201,6 +207,12 @@ bool FluidPool::create(ov::gpu::Device &p_device, const FluidOctree &p_tree, int
     }
     if (table.empty() || p_fields < 1) {
         r_error = "a fluid pool needs a brick and a field";
+        return false;
+    }
+    const uint64_t pool_floats = uint64_t(tree_bricks.size()) * uint64_t(p_fields) * FluidApron::SLOTS;
+    if (pool_floats * sizeof(float) > MAX_POOL_BYTES || pool_floats > UINT32_MAX) {
+        r_error = ov::format("a fluid pool of %d bricks x %d fields is %d MiB, past one binding's %d MiB", int(tree_bricks.size()), p_fields,
+                int(pool_floats * sizeof(float) >> 20), int(MAX_POOL_BYTES >> 20));
         return false;
     }
     std::vector<int32_t> link_table;
@@ -250,11 +262,13 @@ void FluidPool::release() {
 
 void FluidPool::upload(const std::vector<float> &p_data) {
     OV_ERR_FAIL_COND_MSG(device == nullptr || p_data.size() != floats(), "FluidPool::upload: not created, or not the pool's size.");
+    OV_TRACE("fluid", "pool_upload");
     device->update_buffer(data, 0, p_data.size() * sizeof(float), p_data.data());
 }
 
 void FluidPool::fill_aprons() {
     OV_ERR_FAIL_COND_MSG(device == nullptr, "FluidPool::fill_aprons: not created.");
+    OV_TRACE("fluid", "apron_pass");
     const uint32_t groups_x = std::min(brick_count, MAX_GROUPS_X);
     for (uint32_t phase = 0; phase < 2; phase++) {
         // Phase 1 (prolongations) reads the coarse bricks' aprons phase 0 wrote: the dispatches run in order.

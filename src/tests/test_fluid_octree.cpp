@@ -487,15 +487,6 @@ TEST_CASE("FluidApron: a linear field's apron is exact through copies, restricti
     const FluidOctree &tree = mountain_tree();
     const int bricks = int(tree.bricks().size());
     const double gradient[3] = { 1e-3, -2e-3, 0.5e-3 };
-    auto centre = [&](int p_b, int p_i, int p_j, int p_k, double r_m[3]) {
-        double lo[3];
-        tree.brick_lo_m(p_b, lo);
-        const double cell = tree.cell_m(tree.bricks()[size_t(p_b)].level);
-        const int c[3] = { p_i, p_j, p_k };
-        for (int a = 0; a < 3; a++) {
-            r_m[a] = lo[a] + (c[a] + 0.5) * cell;
-        }
-    };
     auto field = [&](const double p_m[3]) { return gradient[0] * p_m[0] + gradient[1] * p_m[1] + gradient[2] * p_m[2]; };
     std::vector<float> data(size_t(bricks) * SLOTS, 0.0f);
     for (int b = 0; b < bricks; b++) {
@@ -503,7 +494,7 @@ TEST_CASE("FluidApron: a linear field's apron is exact through copies, restricti
             for (int j = 0; j < BRICK; j++) {
                 for (int i = 0; i < BRICK; i++) {
                     double p[3];
-                    centre(b, i, j, k, p);
+                    tree.cell_centre(b, i, j, k, p);
                     data[index(b, 0, 1, slot(i, j, k))] = float(field(p));
                 }
             }
@@ -512,28 +503,19 @@ TEST_CASE("FluidApron: a linear field's apron is exact through copies, restricti
     fill(tree, 1, data);
     int64_t sources[4] = {};
     int bad = 0, at_wall = 0, inside = 0;
-    for (int b = 0; b < bricks; b++) {
-        for (int k = -1; k <= BRICK; k++) {
-            for (int j = -1; j <= BRICK; j++) {
-                for (int i = -1; i <= BRICK; i++) {
-                    if (!is_apron(i, j, k)) {
-                        continue;
-                    }
-                    const Source source = plan(tree, b, i, j, k).source;
-                    sources[source]++;
-                    const Extrapolation e = extrapolation(tree, b, i, j, k);
-                    at_wall += e == AT_WALL;
-                    inside += e == INSIDE;
-                    if (source == OWN || e != EXACT) {
-                        continue;
-                    }
-                    double p[3];
-                    centre(b, i, j, k, p);
-                    bad += std::fabs(double(data[index(b, 0, 1, slot(i, j, k))]) - field(p)) > 1e-4;
-                }
-            }
+    for_each_apron_slot(bricks, [&](int p_b, int p_i, int p_j, int p_k) {
+        const Source source = plan(tree, p_b, p_i, p_j, p_k).source;
+        sources[source]++;
+        const Extrapolation e = extrapolation(tree, p_b, p_i, p_j, p_k);
+        at_wall += e == AT_WALL;
+        inside += e == INSIDE;
+        if (source == OWN || e != EXACT) {
+            return;
         }
-    }
+        double p[3];
+        tree.cell_centre(p_b, p_i, p_j, p_k, p);
+        bad += std::fabs(double(data[index(p_b, 0, 1, slot(p_i, p_j, p_k))]) - field(p)) > 1e-4;
+    });
     CHECK(bad == 0);
     // First order only against a wall, never inside the air.
     CHECK(inside == 0);

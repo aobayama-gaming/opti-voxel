@@ -32,21 +32,6 @@ bool readable(const FluidOctree &p_tree, int p_brick, const int p_c[3]) {
     return s == COPY || s == RESTRICT;
 }
 
-template <typename F>
-void each_apron_slot(int p_bricks, F &&p_fn) {
-    for (int b = 0; b < p_bricks; b++) {
-        for (int k = -1; k <= BRICK; k++) {
-            for (int j = -1; j <= BRICK; j++) {
-                for (int i = -1; i <= BRICK; i++) {
-                    if (is_apron(i, j, k)) {
-                        p_fn(b, i, j, k);
-                    }
-                }
-            }
-        }
-    }
-}
-
 } // namespace
 
 Plan plan(const FluidOctree &p_tree, int p_brick, int p_i, int p_j, int p_k) {
@@ -164,7 +149,7 @@ float apron_value(const FluidOctree &p_tree, const float *p_data, int p_fields, 
 void fill(const FluidOctree &p_tree, int p_fields, std::vector<float> &r_data) {
     const int bricks = int(p_tree.bricks().size());
     for (const bool prolong : { false, true }) {
-        each_apron_slot(bricks, [&](int p_b, int p_i, int p_j, int p_k) {
+        for_each_apron_slot(bricks, [&](int p_b, int p_i, int p_j, int p_k) {
             if ((plan(p_tree, p_b, p_i, p_j, p_k).source == PROLONG) != prolong) {
                 return;
             }

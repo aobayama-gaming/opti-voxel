@@ -23,6 +23,10 @@ func _ready() -> void:
 	print("FLUID: ", JSON.stringify(report))
 	if args.has("out"):
 		var f := FileAccess.open(args["out"], FileAccess.WRITE)
+		if f == null:
+			push_error("fluid_spike: can't write %s (%s)" % [args["out"], error_string(FileAccess.get_open_error())])
+			get_tree().quit(1)
+			return
 		f.store_string(JSON.stringify(report, "  "))
 		f.close()
 	print("BENCH: done")

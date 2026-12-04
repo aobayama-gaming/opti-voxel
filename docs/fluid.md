@@ -193,8 +193,10 @@ much, the lever is smaller bricks near the ground (4^3), measured against the ke
 ## Checks
 `tools/fluid_test.sh` (`FluidCheck` on a local device: Godot's `FluidSpike`, Dawn's `ov_dawn --fluid-check`): a
 world's octree, its pool holding three linear fields and a hashed one, the apron pass on the GPU against the CPU's
-fill slot for slot (ok: none past 1e-4), the linear fields' slots against the field (1e-4), every kind of slot
-present, none extrapolated inside the air.
+fill slot for slot (ok: none past 1e-6 of the fields' magnitude), the linear fields' slots against the field (1e-5 of
+it), every kind of slot present, none extrapolated inside the air. The pool is one storage binding, at most 128 MiB
+(WebGPU's guarantee; `FluidPool::create` refuses past it): ~8.4k bricks of 4 fields, 4.2k of 8. The 25 m weather
+binds per field (a later PR).
 Pure parts (CPU, doctest, CI): the octree's build (bands, 2:1 balance, no brick inside the ground, the refusals), the
 brick table and neighbours, the apron's restriction and prolongation weights (a linear field exact), gravity and height
 per base, the cut cells' fractions (a plane and a sphere against their exact volumes), the reference state.

@@ -32,6 +32,22 @@ inline size_t index(int p_brick, int p_field, int p_fields, int p_slot) {
     return (size_t(p_brick) * size_t(p_fields) + size_t(p_field)) * SLOTS + size_t(p_slot);
 }
 
+// p_fn(brick, i, j, k) for every apron slot of p_bricks bricks, in pool order.
+template <typename F>
+void for_each_apron_slot(int p_bricks, F &&p_fn) {
+    for (int b = 0; b < p_bricks; b++) {
+        for (int k = -1; k <= BRICK; k++) {
+            for (int j = -1; j <= BRICK; j++) {
+                for (int i = -1; i <= BRICK; i++) {
+                    if (is_apron(i, j, k)) {
+                        p_fn(b, i, j, k);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Where an apron slot's value comes from.
 enum Source : int {
     OWN, // no brick there: the brick's own nearest cell (phase 1)
