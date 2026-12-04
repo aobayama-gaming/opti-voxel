@@ -41,6 +41,8 @@ struct Lines {
     std::vector<Float3> points; // segment ends in pairs, metres from the base's centre
     std::vector<ov::Color> colors; // one per point
 };
+// A face lattice line's alpha (an edge's is 1): the viewers tell them apart by it, to fade the lattice out nearer.
+constexpr float FACE_ALPHA = 0.35f;
 // Segments per brick.
 constexpr int BRICK_SEGMENTS = 3 * 4 * FluidOctree::BRICK;
 void cell_lines(const FluidOctree &p_tree, Lines &r_lines);

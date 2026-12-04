@@ -8,9 +8,36 @@
 #include "ov/log.hpp"
 
 #include <godot_cpp/classes/array_mesh.hpp>
-#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/classes/shader.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/variant/packed_color_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
+
+namespace {
+
+// How far the lines show: a brick's edges out to EDGE_FADE_M, its face lattice (the cells) to FACE_FADE_M, each fading
+// over the last half, so the bricks near the camera read through the ones behind.
+constexpr double EDGE_FADE_M = 4000.0;
+constexpr double FACE_FADE_M = 600.0;
+
+ov::str line_shader() {
+    return ov::format(R"(shader_type spatial;
+render_mode unshaded, fog_disabled, cull_disabled, blend_mix, depth_draw_never, shadows_disabled;
+varying vec4 color;
+void vertex() {
+    color = COLOR;
+}
+void fragment() {
+    bool edge = color.a > %f;
+    float fade = 1.0 - smoothstep(0.5, 1.0, length(VERTEX) / (edge ? %f : %f));
+    ALBEDO = color.rgb;
+    ALPHA = (edge ? 1.0 : color.a) * fade;
+}
+)",
+            double(FluidWorld::FACE_ALPHA), EDGE_FADE_M, FACE_FADE_M);
+}
+
+} // namespace
 
 void FluidCellView::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_stats"), &FluidCellView::get_stats);
@@ -83,12 +110,12 @@ void FluidCellView::show(const FluidWorld::Built &p_built) {
     Ref<ArrayMesh> mesh;
     mesh.instantiate();
     mesh->add_surface_from_arrays(Mesh::PRIMITIVE_LINES, arrays);
-    Ref<StandardMaterial3D> material;
+    Ref<Shader> shader;
+    shader.instantiate();
+    shader->set_code(godot_str(line_shader()));
+    Ref<ShaderMaterial> material;
     material.instantiate();
-    material->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
-    material->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
-    material->set_flag(BaseMaterial3D::FLAG_DISABLE_FOG, true);
-    material->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+    material->set_shader(shader);
     mesh->surface_set_material(0, material);
     lines->set_mesh(mesh);
 }

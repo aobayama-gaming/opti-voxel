@@ -60,7 +60,7 @@ void cell_lines(const FluidOctree &p_tree, Lines &r_lines) {
         double lo[3];
         p_tree.brick_lo_m(int(b), lo);
         const ov::Color edge = level_color(level);
-        const ov::Color face{ edge.r, edge.g, edge.b, 0.35f };
+        const ov::Color face{ edge.r, edge.g, edge.b, FACE_ALPHA };
         for (int a = 0; a < 3; a++) {
             const int u = (a + 1) % 3, v = (a + 2) % 3;
             for (int j = 0; j <= B; j++) {
