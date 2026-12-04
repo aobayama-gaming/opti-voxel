@@ -140,6 +140,9 @@ Every check tool in detail. The short list of what to run when is in `CLAUDE.md`
   (`VoxelTerrain.get_debug_views`): the player's HUD names the view shown on its first line, V steps through them and
   F1 lists them all by number. The player's `--spawn=U,V`
   (metres along the base's tangent plane, `VoxelTerrain.get_tangent_position`) starts it above that point.
+- `tools/fluid_test.sh [--no-build] [--world=PATH]` (`res://debug/fluid_spike.tscn`, `FluidSpike` over the core's
+  `FluidCheck`; Dawn: `ov_dawn --fluid-check`): the fluid's GPU pool and apron pass against the CPU's fill on a world's
+  octree (default tiny.world.json); needs a window. docs/fluid.md "Checks".
 - `res://debug/spike.tscn` (`QuadPoolSpike` over the core's `QuadPoolCheck`): isolated test of the GPU -> page path (write, indirect
   count, kills) with CPU verification; run it after touching `QuadPagePool`.
 - `tools/bench_compare.sh [--runs=2] "a:--lod_error=2" "b:--lod_error=4"`: interleaved runs,

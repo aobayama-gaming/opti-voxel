@@ -163,6 +163,7 @@ Details and flags: `docs/testing.md`.
 | the discoverer, the SDF, the cascade passes | `tools/discovery_audit.sh -- --discovery_compare=1` (and `--world=res://worlds/lods25.world.json`) |
 | `chunk_memory`, the discoverer's publish, the meshers' result path | a fly with `--destroy_verify=1` |
 | `QuadPagePool` | `res://debug/spike.tscn` (`check.sh --spike`) |
+| `fluid_apron*`, `fluid_pool*`, the fluid's GLSL | `tools/fluid_test.sh` (needs a window) |
 | the bark, `value_noise`, the page shader's normals | `tools/bark_seams.sh` |
 | a climate table | `tools/climate_report.sh` before any GPU run |
 | the archetype IR | the list in `docs/archetypes.md` ("Adding an op") |

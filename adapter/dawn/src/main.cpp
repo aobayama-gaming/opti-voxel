@@ -6,6 +6,7 @@
 //   ov_dawn --frame-check[=WORLD]     the integer frame and exact noise at a world's voxel size, GPU vs CPU (FrameCheck)
 //   ov_dawn --cascade-check[=JSON]    the GPU cascade vs its CPU oracle (CascadeCheck; JSON: its options, e.g.
 //                                     '{"sets":"4","timing":false}')
+//   ov_dawn --fluid-check[=WORLD]     the fluid's GPU pool and apron pass vs the CPU's (FluidCheck)
 // Each prints its report and exits 1 on a failure.
 //   ov_dawn --viewer [options]        the terrain in a window, the Godot player's controls (README.md)
 //   ov_dawn --shot=PATH [options]     the same offscreen: a PNG once the load is complete, its report as JSON
@@ -16,6 +17,7 @@
 #include "dawn_device.hpp"
 
 #include "cascade_check.hpp"
+#include "fluid_check.hpp"
 #include "frame_check.hpp"
 #include "gpu_device_check.hpp"
 #include "ov/files.hpp"
@@ -150,6 +152,14 @@ int main(int argc, char **argv) {
         if (flag(argv[i], "--frame-check", value)) {
             ov::dawn::DawnDevice device(context);
             return print_report(FrameCheck::run(device, value.empty() ? ov::str(WorldFile::DEFAULT_PATH) : value));
+        }
+        if (flag(argv[i], "--fluid-check", value)) {
+            ov::Value options = ov::Value::object();
+            if (!value.empty()) {
+                options["world"] = ov::str(value);
+            }
+            ov::dawn::DawnDevice device(context);
+            return print_report(FluidCheck::run(device, options));
         }
         if (flag(argv[i], "--cascade-check", value)) {
             ov::str error;

@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://debug/fluid_spike.gd" id="1_fluid"]
+
+[node name="FluidSpike" type="Node"]
+script = ExtResource("1_fluid")

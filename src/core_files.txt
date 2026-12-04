@@ -179,3 +179,9 @@ src/fluid_octree.cpp
 src/fluid_world.hpp
 src/fluid_world.cpp
 src/debug_views.hpp
+src/fluid_apron.hpp
+src/fluid_apron.cpp
+src/fluid_pool.hpp
+src/fluid_pool.cpp
+src/fluid_check.hpp
+src/fluid_check.cpp
