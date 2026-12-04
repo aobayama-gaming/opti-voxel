@@ -216,10 +216,18 @@ public:
     // Render's fields).
     static ov::str glsl_render();
 
+    // A curved base's altitude (m) at p_m metres from its centre at p_voxel_m metres a voxel, its up r_up (up_dir's):
+    // the fluid's gravity and height (docs/fluid.md). ERR, 0 and UP_Y on FLAT.
+    double altitude_m(const double p_m[3], double p_voxel_m, double r_up[3]) const;
+    // SPHERE, TORUS: the farthest the base reaches from its centre (LOD0 voxels): the radius, the ring plus the tube.
+    double outer_radius() const { return ring + radius; }
+
 private:
     // A curved base's altitude at v = p - centre (LOD0 voxels, double), its gradient r_n and, unless null, its Hessian r_h
     // (Region::h's order): what region() and the double helpers read (never on FLAT).
     double shape(const double p_v[3], double r_n[3], double r_h[6] = nullptr) const;
+    // shape()'s altitude and its gradient as the up, UP_Y where it vanishes (up_dir, altitude_m).
+    double up_of(const double p_v[3], double r_up[3]) const;
     // shape() at a LOD0 voxel.
     double shape_at(const VoxelPos &p_voxel, double r_n[3], double r_h[6] = nullptr) const;
     // A FLAT base's at() (GLSL base_at).

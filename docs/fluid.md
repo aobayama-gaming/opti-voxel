@@ -1,6 +1,6 @@
 # Fluid
 
-Plan, approved in principle with the user (2026-12-04); this doc is the design to approve before any code. The engine's
+Plan, approved with the user (2026-12-04); the octree is in (`src/fluid_octree.*`), the rest is the design. The engine's
 grid fluid: one isotropic 3D solver on the GPU in a brick octree around a small world, its cells cubes whose size grows
 with the height above the ground. The weather is its first user (`docs/weather.md`); smoke, fire and steam can come
 after on the same core. It never feeds the SDF: the terrain stays a function of the absolute position.
@@ -31,17 +31,43 @@ not planned. The user commits to tiny planets (2026-12-04): many of them, one si
   the terrain SDF's distance, not the base's, so fine cells hug the mountains too (where their clouds form). Bands in
   the planet file, `levels: [{ "up_to_m": 400 }, { "up_to_m": 1200 }, { "up_to_m": 3000 }]` by default: 25 m cells to
   400 m, 50 m to 1200 m, 100 m to the top. A brick takes the finest level any of its points needs.
-- **2:1 balance:** a brick's neighbours (faces, edges, corners) are at most one level apart. Height bands give it
-  naturally if each band is at least two coarse bricks thick (checked at build, refused otherwise: the planet file
-  names the band).
-- **Which bricks exist:** none wholly inside the terrain (every cell's SDF < -half a cell diagonal), none over the top.
-  Built once at start on the CPU (the SDF sampled at the bricks' corners and centres through the engine's own
-  `SDFCascade` sampling), uploaded once. A runtime edit (digging) rebuilds the bricks it touches: later, its own PR.
-- **Size** on a 2 km planet, 3 km of air (estimate): 25 m to 400 m ~1.6M cells, 50 m to 1200 m ~0.6M, 100 m above
-  ~0.4M: **~2.6M cells, ~3.4M with the bricks' waste**, against ~31M for 25 m everywhere. Starting at 50 m near the
-  ground: ~0.3M. The first PRs run at 50 m; the band sizes are data.
-- **Indexing:** a brick table (level, integer brick coordinates, 26 neighbour slots, -1 for none or a coarser one
-  marked as such) plus, for the render and the queries, a coarse 3D indirection grid over the planet's box (one entry
+- **The build** (`FluidOctree::build`, CPU, once): from the coarsest bricks over the ground's box down. A brick's centre
+  decides first (the distances are bounds, so every point is within its half diagonal of them): no air possible,
+  dropped; the centre itself in a finer band, split into 8; even its lowest possible point in its band, kept. Only an
+  undecided brick reads 5^3 points over it (every 2 cells, the cut lattice's even points; every point within `0.22 side`
+  of one) for tighter bounds. The cut cells and the frames run per brick in `parallel_for`.
+- **2:1 balance:** a brick's neighbours (faces, edges, corners) are at most one level apart: after the build every brick
+  more than one level coarser than a neighbour is split, until none is (test: every brick's 26 sides).
+- **Bricks sit on the global lattice**, so a band ends on a brick's edge, not at its height: a coarser brick straddling a
+  band's top splits whole, and the finest cells reach up to one brick over their band (at 50 m a brick is 400 m, the
+  first band's whole height). That, not the bound, is the octree's waste.
+- **The ground and the lid:** "air" is `min(terrain, top_m - height)`: the lid is cut like the ground. A brick the
+  ground or the lid crosses gets its cut cells (below); a brick whose every cell is closed is dropped.
+- **The ground it reads** (`FluidGround`): a curved `BaseSurface` (`altitude_m`: the base's altitude and up in metres
+  from its centre, `up_dir`'s rule, the one source of the base) and a terrain function over it: the height over the
+  terrain at a point, given its altitude, with a declared `slope` (the most it changes per metre, at least 1). The bands
+  read the height as it is (so they are metres over the ground whatever the slope), the bounds widen their reach by the
+  slope. None: the base itself. The function is called from the build's `parallel_for`: it must be reentrant. Positions
+  are metres from the base's centre. A flat base is refused until the wrapped tile. The terrain's SDF comes in with the
+  weather's wiring (the cascade only exists on lattice points: the adapter rounds to voxels and declares its slope, its
+  own PR). A runtime edit (digging) rebuilds the bricks it touches: later, its own PR. Past `MAX_BRICKS` (2^20, a build
+  argument) the build refuses: a settings mistake, not a world.
+- **Size, measured** on the 2 km sphere with 3 km of air (2026-12-04, the build's own counts):
+
+  | cells | bands (m) | bricks per level | cells | cut bricks | build |
+  |---|---|---|---|---|---|
+  | 50 m | 400, 1200 | 1936, 808, 96 | 1.45M | 976 | 0.10 s |
+  | 25 m | 400, 1200 | 7728, 2464, 944 | 5.70M | 2632 | 0.38 s |
+  | 25 m | 200, 600, 1400 | 5232, 1432, 944, 72 | 3.93M | 2536 | 0.33 s |
+
+  The plan's estimate was 2.6M at 25 m: the lattice costs 1.5-2.2x; a fourth level wins a third back. Uniform 25 m
+  would be ~31M. The first PRs run at 50 m; the band sizes are data. The build times are with the analytic base: the
+  terrain SDF's cost comes with it (a cache of the lattice's samples, shared by neighbouring bricks, is the lever then).
+- **Indexing:** a brick table (level, integer brick coordinates, its cut block) in a fixed order (level, z, y, x), and
+  26 neighbour slots per brick (`FluidOctree::Neighbour`): `SAME` a brick of its level, `COARSER` the brick one level up
+  holding the region, `FINER` a run of `finer()` listing the region's children that touch it (a face 4, an edge 2, a
+  corner 1, -1 where the ground has none), `NONE` no air there; tested both ways (a `SAME` points back, a `FINER`
+  child's `COARSER` is the brick). For the render and the queries, a coarse 3D indirection grid over the planet's box (one entry
   per coarsest brick, pointing into a small per-entry tree when finer bricks are under it). Coordinates are integer
   cells from the planet's centre, int32 is enough (a 20 km planet is under 2^11 coarse bricks a side); positions on the
   GPU are relative to the planet's centre in metres, never absolute (`docs/integer-frame.md`: the planet's centre is
@@ -49,8 +75,14 @@ not planned. The user commits to tiny planets (2026-12-04): many of them, one si
 
 ## The state
 - **Per cell, all in one brick pool** (buffers of bricks, a brick's cells contiguous): the wind (3 components, the
-  cell's centre), the scalars (potential temperature, vapour, cloud water, rain; a user adds its own), and the cut
-  cell's geometry (open volume fraction, its 3 lower faces' open fractions, made at build from the SDF).
+  cell's centre), the scalars (potential temperature, vapour, cloud water, rain; a user adds its own), and the frame
+  (the base's up and altitude, `FRAME_FLOATS`).
+- **Cut cells** (bricks the ground or the lid crosses only; the others are wholly open): the cell's open volume and its
+  6 faces' open shares (`CUT_FLOATS`), from the air's distance at the brick's 9^3 corners (integer lattice points: a
+  corner two bricks share has the same bits in both, so their shared faces' shares are equal to the bit, tested): one
+  function for a face and a cell (`open_share`), the corners' range when it decides, else trilinear (bilinear on a
+  face) at 4 sub-samples a side, each counted by a smooth step over its width (an axis plane exact). A brick whose air
+  bound clears half a sub-sample is wholly open without a corner read. The open volume of the 2 km sphere's 3 km shell and of a torus's: within 1% of the exact ones (tested).
 - **Aprons:** each brick is stored with a 1-cell apron (10^3 slots for 8^3 cells), filled by a pass from its
   neighbours before each stencil: a same-level neighbour copied, a finer one restricted (the mean of its 4 or 8
   children), a coarser one prolonged (limited linear from the coarse cell's slopes). Every stencil kernel then reads
@@ -126,10 +158,11 @@ at build, stored (a cell's `n` as 3 floats, `z` as one).
 
 ## Cost model (estimate; the PRs measure it)
 Traffic per cell and step: advection ~0.5 KB (8 fields, 2 stages, 7-point reads), projection ~1-2 KB (a few V-cycles),
-physics ~0.2 KB: ~2.5 KB. At 25 m (~3.4M slots) ~8.5 GB a step, ~34 ms at ~250 GB/s; at 50 m (~0.4M) ~1 GB, ~4 ms.
-At the 2 Hz tick, one step a tick (25 m cells, 10 m/s: the CFL allows 1.25 s, a tick is 0.5 s), that is ~1.1 ms a frame
-at 60 fps at 25 m, ~0.15 ms at 50 m. The first PRs measure at 50 m and the band sizes follow the measure. A sped-up
-weather (`time_scale` > 1) multiplies the steps.
+physics ~0.2 KB: ~2.5 KB. With the measured octrees: at 50 m (1.45M cells) ~3.6 GB a step, ~15 ms at ~250 GB/s; at
+25 m with 4 levels (3.9M) ~10 GB, ~40 ms. At the 2 Hz tick, one step a tick (25 m cells, 10 m/s: the CFL allows 1.25 s, a
+tick is 0.5 s), that is ~0.5 ms a frame at 60 fps at 50 m, ~1.3 ms at 25 m. The first PRs measure at 50 m and the band
+sizes follow the measure. A sped-up weather (`time_scale` > 1) multiplies the steps. If the lattice's waste costs too
+much, the lever is smaller bricks near the ground (4^3), measured against the kernels' efficiency.
 
 ## Checks
 Pure parts (CPU, doctest, CI): the octree's build (bands, 2:1 balance, no brick inside the ground, the refusals), the
@@ -144,9 +177,10 @@ The weather's own (BOMEX, the typhoon, the hour on the tiny planet and the torus
 
 ## PR order
 Each PR builds, passes its tests, and is small enough to review (~1,000 hand-written lines).
-1. **The octree** (core, CPU, no GPU): `FluidOctree` built from a base and an SDF sampler and the bands, the brick
-   table, gravity and height, cut cells; doctest. The planet file's `fluid` block (`cell_m`, `levels`, `top_m`).
-2. **The GPU pool and the apron pass**, `ov_dawn --fluid-check` with the restriction/prolongation and blob tests.
+1. **The octree** (core, CPU, no GPU; in): `FluidOctree` built from a `FluidGround` and the bands, the brick table and
+   its neighbours, gravity and height, cut cells; doctest.
+2. **The GPU pool and the apron pass**, `ov_dawn --fluid-check` with the restriction/prolongation and blob tests; the
+   planet file's `fluid` block (`cell_m`, `bands_m`, `top_m`).
 3. **Advection** (one flux kernel), the blob through transitions.
 4. **The projection** (multigrid, cut cells, sponge): uniform flow across a transition, the box at rest, the hill.
 5. **Forces and the dry boundary layer:** buoyancy, Coriolis, the warm bubble across a transition, the dry CBL.

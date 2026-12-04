@@ -6,6 +6,7 @@
 
 #include "ov/str.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 using ExactNoise::exact_pow2;
@@ -190,15 +191,28 @@ int64_t BaseSurface::datum_y() const {
     return anchor.y;
 }
 
+double BaseSurface::up_of(const double p_v[3], double r_up[3]) const {
+    const double d = shape(p_v, r_up);
+    if (r_up[0] == 0.0 && r_up[1] == 0.0 && r_up[2] == 0.0) {
+        std::copy(UP_Y.begin(), UP_Y.end(), r_up); // the centre (the torus's core circle)
+    }
+    return d;
+}
+
+double BaseSurface::altitude_m(const double p_m[3], double p_voxel_m, double r_up[3]) const {
+    std::copy(UP_Y.begin(), UP_Y.end(), r_up);
+    OV_ERR_FAIL_COND_V_MSG(base_kind == Kind::FLAT, 0.0, "BaseSurface: a flat base has no centre to measure from.");
+    const double v[3] = { p_m[0] / p_voxel_m, p_m[1] / p_voxel_m, p_m[2] / p_voxel_m };
+    return up_of(v, r_up) * p_voxel_m;
+}
+
 UpAxis BaseSurface::up_dir(const VoxelPos &p_voxel) const {
     if (base_kind == Kind::FLAT) {
         return UP_Y;
     }
-    double n[3];
-    shape_at(p_voxel, n);
-    if (n[0] == 0.0 && n[1] == 0.0 && n[2] == 0.0) {
-        return UP_Y; // the centre (the torus's core circle)
-    }
+    double v[3], n[3];
+    offset(p_voxel, anchor, v);
+    up_of(v, n);
     return { n[0], n[1], n[2] };
 }
 
